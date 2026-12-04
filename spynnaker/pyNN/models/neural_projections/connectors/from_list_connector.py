@@ -290,16 +290,18 @@ class FromListConnector(AbstractConnector, AbstractGenerateConnectorOnHost):
 
     @staticmethod
     def __numpy_group(conns: NDArray, column: int) -> list[NDArray]:
-        # Sort by the column to group by
-        s = conns[conns[:, column].argsort()]
+        # Sort by the column to group by (stable, so that rows keep the
+        # order of the original list)
+        s = conns[conns[:, column].argsort(kind="stable")]
 
         # Find split points by getting the first indices of the unique items
         # and then removing the first (as that will be 0 and we don't want to
         # split at 0)
         split_points = numpy.unique(s[:, column], return_index=True)[1][1:]
 
-        # Perform the split
-        return numpy.array_split(conns, split_points)
+        # Perform the split; the split points refer to the *sorted* array,
+        # so it must be the sorted array that is split
+        return numpy.array_split(s, split_points)
 
     @overrides(AbstractConnector.get_n_connections_to_post_vertex_maximum)
     def get_n_connections_to_post_vertex_maximum(
