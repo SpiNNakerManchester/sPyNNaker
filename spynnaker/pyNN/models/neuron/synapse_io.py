@@ -309,7 +309,14 @@ def get_synapses(
             delayed_cores * max_atoms_per_core)
         delay_atoms_per_core = max_atoms_per_core * n_delay_stages
         delayed_pre_cores = delayed_cores * delay_atoms_per_core
-        local_index = ((stages - 1) * max_atoms_per_core) + local_sources
+        # Within a core, the delay extension (delay_extension.c) and the
+        # on-machine expander (matrix_generator_common.h) lay out the delayed
+        # rows by the number of atoms actually on that core, which is fewer
+        # than max_atoms_per_core on a partial last core; use the same stride
+        atoms_on_core = numpy.minimum(
+            max_atoms_per_core,
+            app_edge.pre_vertex.n_atoms - delayed_cores * max_atoms_per_core)
+        local_index = ((stages - 1) * atoms_on_core) + local_sources
         delayed_row_indices = delayed_pre_cores + local_index
         delayed_connections["delay"] -= max_delay * stages
 
