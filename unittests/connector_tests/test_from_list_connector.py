@@ -262,7 +262,7 @@ def test_max_row_length_unsorted_list() -> None:
              (1, 3), (3, 8), (3, 10), (2, 13), (0, 9), (2, 7), (4, 18),
              (3, 23), (3, 5), (2, 22), (3, 15), (3, 2), (4, 14), (3, 19),
              (1, 11), (0, 20)]
-    clist = [(s, t, 11.44, 2.0) for s, t in order]
+    clist = numpy.array([(s, t, 11.44, 2.0) for s, t in order])
     synapse_info = SynapseInformation(
         connector=MockConnector(),
         pre_population=MockPopulation(5, "Pre"),
@@ -274,7 +274,7 @@ def test_max_row_length_unsorted_list() -> None:
     for perm in [numpy.arange(len(clist))] + [
             rng.permutation(len(clist)) for _ in range(50)]:
         connector = FromListConnector(
-            [clist[i] for i in perm], column_names=["weight", "delay"])
+            clist[perm], column_names=["weight", "delay"])
         assert connector.get_n_connections_from_pre_vertex_maximum(
             20, synapse_info, 0, 16) == 7
         assert connector.get_n_connections_from_pre_vertex_maximum(
