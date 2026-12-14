@@ -106,7 +106,6 @@ static stdp_params params;
 //! \brief The history data of post-events
 static post_event_history_t *post_event_history;
 
-#ifdef STDP_NO_SPIKE_UPDATES
 static uint32_t n_post_event_histories;
 
 bool synapse_dynamics_has_post_delay(void) {
@@ -126,7 +125,6 @@ static inline void note_post_history_pressure(
 void synapse_dynamics_reset_post_events(void) {
     post_events_reset_buffers(post_event_history, n_post_event_histories);
 }
-#endif
 
 //! Count of pre-synaptic events relevant to plastic processing
 static uint32_t num_plastic_pre_synaptic_events = 0;

@@ -31,7 +31,7 @@ def test_firmware_scheduler(tmp_path: Path) -> None:
     executable = tmp_path / "stdp_update_schedule"
     subprocess.run([
         compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",
-        "-I", str(source), str(test), str(source / "stdp_update_schedule.c"),
+        "-I", str(source), str(test),
         "-o", str(executable)
     ], check=True, timeout=30)
     subprocess.run([str(executable)], check=True, timeout=5)

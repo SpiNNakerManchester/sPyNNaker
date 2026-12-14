@@ -133,15 +133,9 @@ ifdef TIMING_DEPENDENCE
     STDP_INCLUDES := $(STDP_INCLUDES) -include $(TIMING_DEPENDENCE_H) 
 endif
 
-ifeq ($(STDP_UPDATE_BUILD),1)
-    ifndef TIMING_DEPENDENCE
-        $(error No-spike updates require STDP)
-    endif
-    ifdef SYNAPTOGENESIS_DYNAMICS
-        $(error No-spike updates do not support structural plasticity)
-    endif
-    CFLAGS += -DSTDP_NO_SPIKE_UPDATES
-    STDP_UPDATE_SOURCES := neuron/plasticity/stdp/stdp_update_schedule.c
+# Only non-structural STDP models can opt in to deferred updates.
+ifneq ($(and $(TIMING_DEPENDENCE),$(if $(SYNAPTOGENESIS_DYNAMICS),,1)),1)
+    CFLAGS += -DSTDP_UPDATES_UNAVAILABLE
 endif
 
 ifndef SYNAPTOGENESIS_DYNAMICS
@@ -150,6 +144,7 @@ ifndef SYNAPTOGENESIS_DYNAMICS
 else
     SYNAPTOGENESIS_DYNAMICS_C := $(call replace_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
     SYNAPTOGENESIS_DYNAMICS := $(call strip_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
+    STDP_INCLUDES += -DSTDP_STRUCTURAL_MODEL
     ifndef PARTNER_SELECTION
         $(error PARTNER_SELECTION is not set which is required when SYNAPTOGENESIS_DYNAMICS is set)
     endif
@@ -196,27 +191,27 @@ SOURCES = neuron/c_main.c \
           neuron/population_table/population_table_$(POPULATION_TABLE_IMPL)_impl.c \
           $(SYNAPSE_DYNAMICS) $(WEIGHT_DEPENDENCE) \
           $(TIMING_DEPENDENCE) $(SYNAPTOGENESIS_DYNAMICS) \
-          $(PARTNER_SELECTION) $(FORMATION) $(ELIMINATION) \
-          $(STDP_UPDATE_SOURCES) $(OTHER_SOURCES_CONVERTED)
+          $(PARTNER_SELECTION) $(FORMATION) $(ELIMINATION) $(OTHER_SOURCES_CONVERTED)
 
 include $(FEC_INSTALL_DIR)/make/fec.mk
 
-FEC_OPT = $(if $(filter 1,$(STDP_UPDATE_BUILD)),$(OSPACE),$(OTIME))
-
-ifeq ($(STDP_UPDATE_BUILD),1)
-# Keep scheduler metadata handling in Thumb code so it fits in ITCM.
-$(BUILD_DIR)neuron/plasticity/stdp/stdp_update_schedule.o: $(NEURON_MODIFIED_DIR)neuron/plasticity/stdp/stdp_update_schedule.c
-	-@mkdir -p $(dir $@)
-	$(CC_THUMB) $(CFLAGS) -o $@ $<
-endif
+# Use the size profile for combined STDP and for verbose debug firmware.
+# The selected image is independent of the runtime update budget.
+NEURON_COMPACT = $(or $(TIMING_DEPENDENCE),$(filter DEBUG,$(SPYNNAKER_DEBUG)))
+FEC_OPT = $(if $(NEURON_COMPACT),$(OSPACE),$(OTIME))
 
 # Synapse build rules
 SYNAPSE_TYPE_COMPILE = $(CC) -DLOG_LEVEL=$(SYNAPSE_DEBUG) $(CFLAGS)
 
+# Compact the control and lookup code for combined STDP cores, leaving
+# the neuron and plasticity arithmetic in ARM mode.
+STDP_CONTROL_CC = $(if $(and $(filter 1,$(GNU)),$(TIMING_DEPENDENCE)),$(CC_THUMB),$(CC))
+STDP_CONTROL_COMPILE = $(STDP_CONTROL_CC) -DLOG_LEVEL=$(SYNAPSE_DEBUG) $(CFLAGS)
+
 $(BUILD_DIR)neuron/c_main.o: $(NEURON_MODIFIED_DIR)neuron/c_main.c
 	#c_main.c
 	-@mkdir -p $(dir $@)
-	$(SYNAPSE_TYPE_COMPILE) -o $@ $<
+	$(STDP_CONTROL_COMPILE) -o $@ $<
 
 $(BUILD_DIR)neuron/synapses.o: $(NEURON_MODIFIED_DIR)neuron/synapses.c
 	#synapses.c
@@ -231,14 +226,14 @@ $(BUILD_DIR)neuron/spike_processing.o: $(NEURON_MODIFIED_DIR)neuron/spike_proces
 $(BUILD_DIR)neuron/population_table/population_table_binary_search_impl.o: $(NEURON_MODIFIED_DIR)neuron/population_table/population_table_binary_search_impl.c
 	#population_table/population_table_binary_search_impl.c
 	-@mkdir -p $(dir $@)
-	$(SYNAPSE_TYPE_COMPILE) -o $@ $<
+	$(STDP_CONTROL_COMPILE) -o $@ $<
 
 STDP_COMPILE = $(CC) -DLOG_LEVEL=$(PLASTIC_DEBUG) $(CFLAGS) $(STDP_INCLUDES)
 
 $(SYNAPSE_DYNAMICS_O): $(SYNAPSE_DYNAMICS_C)
 	# SYNAPSE_DYNAMICS_O stdp
 	-@mkdir -p $(dir $@)
-	$(STDP_COMPILE) $(if $(filter 1,$(GNU)),-ffunction-sections) -o $@ $<
+	$(STDP_COMPILE) -o $@ $<
 
 $(SYNAPTOGENESIS_DYNAMICS_O): $(SYNAPTOGENESIS_DYNAMICS_C)
 	# SYNAPTOGENESIS_DYNAMICS_O stdp

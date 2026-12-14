@@ -46,20 +46,24 @@ typedef struct {
 extern stdp_update_provenance_t stdp_update_provenance;
 
 //! Initialise the optional scheduler. A null region leaves it disabled.
-bool stdp_updates_initialise(
+__attribute__((weak)) bool stdp_updates_initialise(
         stdp_update_region_t *region, uint32_t n_neurons,
         uint32_t index_mask, uint32_t post_delay_mask,
         uint32_t post_delay_shift);
 
 //! Discard per-run state when the simulation is reset.
-void stdp_updates_reset(void);
+__attribute__((weak)) void stdp_updates_reset(void);
 
 //! Whether there is a scheduler on this core.
+#ifdef STDP_UPDATES_UNAVAILABLE
+#define stdp_updates_enabled false
+#else
 extern bool stdp_updates_enabled;
+#endif
 
 //! Find or register a plastic row observed in the normal input path.
 //! Returns null if there is no space for another row.
-stdp_update_row_t *stdp_updates_get_row(
+__attribute__((weak)) stdp_update_row_t *stdp_updates_get_row(
         uint32_t address, uint32_t n_bytes, uint32_t colour_mask,
         uint32_t initial_cursor, const uint16_t *controls, uint32_t n_controls);
 
@@ -68,11 +72,11 @@ void stdp_updates_note_pressure(
         uint32_t neuron, uint32_t oldest, uint32_t latest_at_risk);
 
 //! Grant a bounded amount of background work for this timestep.
-void stdp_updates_begin_timestep(uint32_t time);
+__attribute__((weak)) void stdp_updates_begin_timestep(uint32_t time);
 
 //! Prefer rows with an unprocessed post event at risk of eviction, then
 //! continue the normal sweep. A pressure sweep keeps its place between ticks.
-stdp_update_commit_t stdp_updates_next(uint32_t time);
+__attribute__((weak)) stdp_update_commit_t stdp_updates_next(uint32_t time);
 
 //! Commit the cursor of a completed write. A null row has no cursor.
 static inline void stdp_updates_commit(stdp_update_commit_t update) {

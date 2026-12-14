@@ -336,7 +336,7 @@ class SynapseDynamicsSTDP(
 
     @property
     def no_spike_updates_enabled(self) -> bool:
-        """Whether this model uses the no-spike update firmware."""
+        """Whether no-spike updates are enabled for this population."""
         return bool(self.__no_spike_updates_per_timestep)
 
     def get_stdp_update_size(self, n_atoms: int) -> int:
@@ -382,8 +382,6 @@ class SynapseDynamicsSTDP(
         else:
             name = "_stdp_mad_"
         name += timing_suffix + "_" + weight_suffix
-        if self.__no_spike_updates_per_timestep:
-            name += "_no_spike_updates"
         return name
 
     def get_parameters_sdram_usage_in_bytes(

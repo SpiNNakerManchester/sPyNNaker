@@ -17,6 +17,10 @@
 //! \file
 //! \brief STDP-with-neuromodulation implementation
 #include "post_events_with_da.h"
+// Structural plasticity changes the row-to-target mapping.
+#ifndef STDP_STRUCTURAL_MODEL
+#include "stdp_update_schedule_impl.h"
+#endif
 #include "synapse_dynamics_stdp_common.h"
 #include "stdp_typedefs.h"
 
@@ -191,9 +195,7 @@ static inline nm_final_state_t izhikevich_neuromodulation_plasticity_update_syna
     post_event_window_t post_window = get_post_event_window(
             post_event_history, delayed_pre_time,
             delayed_last_update, delay_dendritic);
-#ifdef STDP_NO_SPIKE_UPDATES
     stdp_update_provenance.history_gaps += post_window.history_gap;
-#endif
 
     // t_c = t_old
     uint32_t prev_corr_time = delayed_last_update;
@@ -297,9 +299,7 @@ bool synapse_dynamics_initialise(
     if (post_event_history == NULL) {
         return false;
     }
-#ifdef STDP_NO_SPIKE_UPDATES
     n_post_event_histories = n_neurons;
-#endif
 
     // Load parameters
     nm_params_t *sdram_params = (nm_params_t *) address;
@@ -386,13 +386,12 @@ void synapse_dynamics_process_post_synaptic_event(
         uint32_t time, index_t neuron_index) {
     log_debug("Adding post-synaptic event to trace %u at time:%u", neuron_index, time);
 
-#ifdef STDP_NO_SPIKE_UPDATES
     // A combined core's DMA callback may read or append to this history.
-    uint32_t cpsr = spin1_irq_disable();
-#endif
+    uint32_t cpsr = stdp_updates_enabled ? spin1_irq_disable() : 0;
     // Add post-event
     post_event_history_t *history = &post_event_history[neuron_index];
-    const uint32_t last_post_time = history->times[history->count_minus_one];
+    const uint32_t last_post_time = history->count_minus_one == 0
+            ? 0 : history->times[history->count_minus_one];
     const nm_post_trace_t last_post_trace =
             history->traces[history->count_minus_one];
     post_trace_t new_post_trace = timing_add_post_spike(
@@ -402,10 +401,10 @@ void synapse_dynamics_process_post_synaptic_event(
             DECAY_LOOKUP_TAU_D(time - last_post_time));
 
     post_events_add(time, history, new_post_trace, new_dopamine_trace, false);
-#ifdef STDP_NO_SPIKE_UPDATES
-    note_post_history_pressure(neuron_index, history);
-    spin1_mode_restore(cpsr);
-#endif
+    if (stdp_updates_enabled) {
+        note_post_history_pressure(neuron_index, history);
+        spin1_mode_restore(cpsr);
+    }
 }
 
 //---------------------------------------
@@ -461,7 +460,8 @@ static inline void process_neuromodulation(
 
         // Get post event history of this neuron
         post_event_history_t *history = &post_event_history[neuron_index];
-        const uint32_t last_post_time = history->times[history->count_minus_one];
+        const uint32_t last_post_time = history->count_minus_one == 0
+            ? 0 : history->times[history->count_minus_one];
         const nm_post_trace_t last_post_trace =
             history->traces[history->count_minus_one];
 
@@ -474,13 +474,13 @@ static inline void process_neuromodulation(
 
         // Add a new history trace into the buffer of post synaptic events
         post_events_add(time, history, new_post_trace, new_dopamine_trace, true);
-#ifdef STDP_NO_SPIKE_UPDATES
-        note_post_history_pressure(neuron_index, history);
-#endif
+        if (stdp_updates_enabled) {
+            note_post_history_pressure(neuron_index, history);
+        }
     }
 }
 
-static inline bool process_plastic_row(
+static bool __attribute__((noinline)) process_plastic_row(
         synapse_row_plastic_data_t *plastic_region_address,
         synapse_row_fixed_part_t *fixed_region,
         weight_t *ring_buffers, uint32_t time, uint32_t colour_delay,
@@ -535,19 +535,10 @@ static inline bool process_plastic_row(
 bool synapse_dynamics_process_plastic_synapses(
         synapse_row_plastic_data_t *plastic_region_address,
         synapse_row_fixed_part_t *fixed_region, weight_t *ring_buffers,
-        uint32_t time, uint32_t colour_delay, bool *write_back) {
-    *write_back = process_plastic_row(plastic_region_address, fixed_region,
-            ring_buffers, time, colour_delay, true, NULL);
-    return true;
-}
-
-#ifdef STDP_NO_SPIKE_UPDATES
-bool synapse_dynamics_process_plastic_synapses_with_cursor(
-        synapse_row_plastic_data_t *plastic_region_address,
-        synapse_row_fixed_part_t *fixed_region, weight_t *ring_buffers,
         uint32_t time, uint32_t colour_delay, uint32_t *last_update_time,
         bool *write_back) {
-    if (colour_delay > time || time - colour_delay < *last_update_time) {
+    if (last_update_time != NULL &&
+            (colour_delay > time || time - colour_delay < *last_update_time)) {
         // Deliver the input, but do not rewind the correlation state.
         const control_t *controls = synapse_row_plastic_controls(fixed_region);
         uint32_t n_synapses = synapse_row_num_plastic_controls(fixed_region);
@@ -567,6 +558,7 @@ bool synapse_dynamics_process_plastic_synapses_with_cursor(
     return true;
 }
 
+#ifndef STDP_STRUCTURAL_MODEL
 bool synapse_dynamics_get_update_cursor(synaptic_row_t row, uint32_t *cursor) {
     if (synapse_row_plastic_size(row) == 0 ||
             synapse_row_num_plastic_controls(synapse_row_fixed_region(row)) == 0) {
@@ -588,6 +580,7 @@ bool synapse_dynamics_update_without_spike(
     return process_plastic_row(synapse_row_plastic_region(row),
             synapse_row_fixed_region(row), NULL, time, 0, false, last_update_time);
 }
+
 #endif
 
 static inline neuromodulated_synapse_t *get_plastic_synapses(synaptic_row_t row) {

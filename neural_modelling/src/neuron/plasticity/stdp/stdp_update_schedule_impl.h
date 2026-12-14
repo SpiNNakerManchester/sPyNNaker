@@ -7,8 +7,12 @@
  */
 
 #include "stdp_update_schedule.h"
-#include <stddef.h>
-#include <string.h>
+
+#if defined(__GNUC__) && defined(__arm__)
+#pragma GCC push_options
+#pragma GCC target ("thumb")
+#pragma GCC optimize ("Os")
+#endif
 
 #define NONE UINT16_MAX
 #define NO_EVENT UINT32_MAX
@@ -36,8 +40,6 @@ typedef struct {
     uint16_t tail;
 } pressure_queue_t;
 
-bool stdp_updates_enabled;
-stdp_update_provenance_t stdp_update_provenance;
 static stdp_update_region_t *config;
 static uint16_t *hash_table;
 static stdp_update_row_t *rows;
@@ -71,7 +73,9 @@ void stdp_updates_reset(void) {
     deferred = ready;
     periodic_tick_required = false;
     stdp_update_provenance = (stdp_update_provenance_t) {0};
-    memset(hash_table, 0xff, table_size * sizeof(*hash_table));
+    for (uint32_t i = 0; i < table_size; i++) {
+        hash_table[i] = NONE;
+    }
     for (uint32_t i = 0; i < n_posts; i++) {
         posts[i].oldest = NO_EVENT;
         posts[i].first_row = NONE;
@@ -318,3 +322,7 @@ stdp_update_commit_t stdp_updates_next(uint32_t time) {
     }
     return (stdp_update_commit_t) {0};
 }
+
+#if defined(__GNUC__) && defined(__arm__)
+#pragma GCC pop_options
+#endif

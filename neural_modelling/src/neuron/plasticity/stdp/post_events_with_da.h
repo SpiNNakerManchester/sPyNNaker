@@ -25,6 +25,7 @@
 
 // Include debug header for log_info etc
 #include <debug.h>
+#include "stdp_update_schedule.h"
 
 //---------------------------------------
 // Macros
@@ -66,10 +67,8 @@ typedef struct {
     uint32_t num_events;
     //! Whether the previous post-synaptic event is valid (based on time)
     uint32_t prev_time_valid;
-#ifdef STDP_NO_SPIKE_UPDATES
     //! The requested interval may include an evicted event.
     bool history_gap;
-#endif
     //! Bit field to indicate whether a trace is dopamine or not
     uint32_t dopamine_trace_markers;
 } post_event_window_t;
@@ -94,13 +93,7 @@ static inline void print_event_history(const post_event_history_t *events) {
 static inline void post_events_reset_buffers(
         post_event_history_t *post_event_history, uint32_t n_neurons) {
     for (uint32_t n = 0; n < n_neurons; n++) {
-#ifdef STDP_NO_SPIKE_UPDATES
-        // This slot keeps the most recently evicted event, as a
-        // predecessor trace and an indication of an incomplete window.
-        post_event_history[n].times[0] = UINT32_MAX;
-#else
-        post_event_history[n].times[0] = 0;
-#endif
+        post_event_history[n].times[0] = stdp_updates_enabled ? UINT32_MAX : 0;
         post_event_history[n].traces[0].dopamine_trace = 0;
         post_event_history[n].traces[0].post_trace =
                 timing_get_initial_post_trace();
@@ -150,25 +143,18 @@ static inline post_event_window_t post_events_get_window_delayed(
     }
 
     const uint32_t previous = first - 1;
-#ifdef STDP_NO_SPIKE_UPDATES
     const uint32_t evicted = events->times[0];
-    const bool has_evicted = evicted != UINT32_MAX;
+    const bool has_evicted = stdp_updates_enabled && evicted != UINT32_MAX;
     const bool previous_valid = previous != 0 ||
             (has_evicted && evicted <= begin_time);
-#endif
+    const bool use_predecessor = !stdp_updates_enabled || previous_valid;
     return (post_event_window_t) {
-#ifdef STDP_NO_SPIKE_UPDATES
-        .prev_trace = previous_valid ? events->traces[previous]
+        .prev_trace = use_predecessor ? events->traces[previous]
                 : (nm_post_trace_t) {.post_trace = timing_get_initial_post_trace()},
-        .prev_time = previous_valid ? events->times[previous] : 0,
+        .prev_time = use_predecessor ? events->times[previous] : 0,
         .prev_time_valid = previous_valid,
         .history_gap = has_evicted && begin_time < end_time &&
                 evicted > begin_time,
-#else
-        .prev_trace = events->traces[previous],
-        .prev_time = events->times[previous],
-        .prev_time_valid = previous != 0,
-#endif
         .next_trace = events->traces + first,
         .next_time = events->times + first,
         .num_events = end - first,
@@ -229,10 +215,10 @@ static inline void post_events_add(
         }
     } else {
         // Preserve the predecessor without growing the history buffers.
-#ifdef STDP_NO_SPIKE_UPDATES
-        events->times[0] = events->times[1];
-        events->traces[0] = events->traces[1];
-#endif
+        if (stdp_updates_enabled) {
+            events->times[0] = events->times[1];
+            events->traces[0] = events->traces[1];
+        }
         for (uint32_t e = 2; e < MAX_POST_SYNAPTIC_EVENTS; e++) {
             events->times[e - 1] = events->times[e];
             events->traces[e - 1] = events->traces[e];

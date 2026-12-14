@@ -69,15 +69,9 @@ ifdef TIMING_DEPENDENCE
     STDP_INCLUDES := $(STDP_INCLUDES) -include $(TIMING_DEPENDENCE_H) 
 endif
 
-ifeq ($(STDP_UPDATE_BUILD),1)
-    ifndef TIMING_DEPENDENCE
-        $(error No-spike updates require STDP)
-    endif
-    ifdef SYNAPTOGENESIS_DYNAMICS
-        $(error No-spike updates do not support structural plasticity)
-    endif
-    CFLAGS += -DSTDP_NO_SPIKE_UPDATES
-    STDP_UPDATE_SOURCES := neuron/plasticity/stdp/stdp_update_schedule.c
+# Only non-structural STDP models can opt in to deferred updates.
+ifneq ($(and $(TIMING_DEPENDENCE),$(if $(SYNAPTOGENESIS_DYNAMICS),,1)),1)
+    CFLAGS += -DSTDP_UPDATES_UNAVAILABLE
 endif
 
 ifndef SYNAPTOGENESIS_DYNAMICS
@@ -86,6 +80,8 @@ ifndef SYNAPTOGENESIS_DYNAMICS
 else
     SYNAPTOGENESIS_DYNAMICS_C := $(call replace_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
     SYNAPTOGENESIS_DYNAMICS := $(call strip_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
+    STDP_INCLUDES += -DSTDP_STRUCTURAL_MODEL
+    STRUCTURAL_MODEL := 1
     ifndef PARTNER_SELECTION
         $(error PARTNER_SELECTION is not set which is required when SYNAPTOGENESIS_DYNAMICS is set)
     endif
@@ -131,18 +127,13 @@ SOURCES = neuron/c_main_synapses.c \
           neuron/population_table/population_table_$(POPULATION_TABLE_IMPL)_impl.c \
           $(SYNAPSE_DYNAMICS) $(WEIGHT_DEPENDENCE) \
           $(TIMING_DEPENDENCE) $(SYNAPTOGENESIS_DYNAMICS) \
-          $(PARTNER_SELECTION) $(FORMATION) $(ELIMINATION) \
-          $(STDP_UPDATE_SOURCES) $(OTHER_SOURCES_CONVERTED)
+          $(PARTNER_SELECTION) $(FORMATION) $(ELIMINATION) $(OTHER_SOURCES_CONVERTED)
 
 include $(FEC_INSTALL_DIR)/make/fec.mk
 
-FEC_OPT = $(if $(filter 1,$(STDP_UPDATE_BUILD)),$(OSPACE),$(OTIME))
-
-ifeq ($(STDP_UPDATE_BUILD),1)
-$(BUILD_DIR)neuron/plasticity/stdp/stdp_update_schedule.o: $(NEURON_MODIFIED_DIR)neuron/plasticity/stdp/stdp_update_schedule.c
-	-@mkdir -p $(dir $@)
-	$(CC_THUMB) $(CFLAGS) -o $@ $<
-endif
+# Rewiring and debug traces increase the size of the STDP firmware.
+STDP_COMPACT = $(or $(STRUCTURAL_MODEL),$(filter DEBUG,$(SPYNNAKER_DEBUG)))
+FEC_OPT = $(if $(and $(STDP_COMPACT),$(TIMING_DEPENDENCE)),$(OSPACE),$(OTIME))
 
 # Synapse build rules
 SYNAPSE_TYPE_COMPILE = $(CC) -DLOG_LEVEL=$(SYNAPSE_DEBUG) $(CFLAGS)
@@ -172,7 +163,7 @@ STDP_COMPILE = $(CC) -DLOG_LEVEL=$(PLASTIC_DEBUG) $(CFLAGS) $(STDP_INCLUDES)
 $(SYNAPSE_DYNAMICS_O): $(SYNAPSE_DYNAMICS_C)
 	# SYNAPSE_DYNAMICS_O stdp
 	-@mkdir -p $(dir $@)
-	$(STDP_COMPILE) $(if $(filter 1,$(GNU)),-ffunction-sections) -o $@ $<
+	$(STDP_COMPILE) -o $@ $<
 
 $(SYNAPTOGENESIS_DYNAMICS_O): $(SYNAPTOGENESIS_DYNAMICS_C)
 	# SYNAPTOGENESIS_DYNAMICS_O stdp

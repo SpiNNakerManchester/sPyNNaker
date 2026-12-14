@@ -16,7 +16,10 @@
 #include <assert.h>
 #include <stdlib.h>
 
-#include "stdp_update_schedule.h"
+#include "stdp_update_schedule_impl.h"
+
+bool stdp_updates_enabled;
+stdp_update_provenance_t stdp_update_provenance;
 
 static stdp_update_region_t *make_region(uint32_t capacity, uint32_t budget,
         uint32_t neurons) {

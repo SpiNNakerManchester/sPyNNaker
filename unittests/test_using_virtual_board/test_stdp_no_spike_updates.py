@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check selection and data-spec allocation of the optional firmware."""
+"""Check data-spec allocation of the runtime STDP option."""
 
 import struct
 
@@ -36,7 +36,8 @@ from spynnaker.pyNN.extra_algorithms.splitter_components import (
 
 
 @pytest.mark.parametrize("split", [False, True])
-def test_no_spike_update_mapping(split: bool) -> None:
+@pytest.mark.parametrize("budget", [0, 2])
+def test_no_spike_update_mapping(split: bool, budget: int) -> None:
     sim.setup(timestep=1.0)
     try:
         set_config("Machine", "virtual_board", "True")
@@ -44,7 +45,7 @@ def test_no_spike_update_mapping(split: bool) -> None:
         dynamics = sim.STDPMechanism(
             timing_dependence=sim.SpikePairRule(),
             weight_dependence=sim.AdditiveWeightDependence(),
-            no_spike_updates_per_timestep=2, no_spike_update_capacity=8)
+            no_spike_updates_per_timestep=budget, no_spike_update_capacity=8)
         source = sim.Population(1, sim.SpikeSourceArray(spike_times=[1]))
         extra = {
             "splitter": SplitterPopulationVertexNeuronsSynapses() if split
@@ -62,7 +63,7 @@ def test_no_spike_update_mapping(split: bool) -> None:
             for vertex in target._vertex.machine_vertices
             if isinstance(vertex, MachineVertex) and
             isinstance(vertex, AbstractHasAssociatedBinary) and
-            vertex.get_binary_file_name().endswith("_no_spike_updates.aplx")
+            vertex.get_binary_file_name().endswith("_stdp_mad_pair_additive.aplx")
         ]
         assert len(synapse_vertices) == (2 if split else 1)
         region = 13 if split else 17
@@ -70,14 +71,16 @@ def test_no_spike_update_mapping(split: bool) -> None:
             for vertex in synapse_vertices:
                 placement = SpynnakerDataView.get_placement_of_vertex(vertex)
                 xyz = placement.x, placement.y, placement.p
-                # The shared synapse core needs its own region with content,
-                # rather than a reference to the lead core's registry.
-                assert ds.get_region_size(*xyz, region) == 488
                 contents = {
                     number: data for number, _, data
                     in ds.get_regions_content(*xyz)
                 }
-                assert contents[region] == struct.pack("<II", 2, 8)
+                if budget:
+                    # Lead and shared cores each have a private registry.
+                    assert ds.get_region_size(*xyz, region) == 488
+                    assert contents[region] == struct.pack("<II", budget, 8)
+                else:
+                    assert region not in contents
     finally:
         sim.end()
 

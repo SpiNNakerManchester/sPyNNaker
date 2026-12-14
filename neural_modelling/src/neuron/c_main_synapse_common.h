@@ -38,10 +38,8 @@ struct synapse_regions {
     uint32_t structural_dynamics;
     //! The filters to avoid DMA transfers of empty rows
     uint32_t bitfield_filter;
-#ifdef STDP_NO_SPIKE_UPDATES
     //! Per-core state for optional no-spike STDP updates
     uint32_t stdp_updates;
-#endif
 };
 
 //! The provenance information for synaptic processing
@@ -135,15 +133,22 @@ static inline bool initialise_synapse_regions(
             n_neurons, n_synapse_types, ring_buffer_to_input_buffer_left_shifts)) {
         return false;
     }
-#ifdef STDP_NO_SPIKE_UPDATES
+#ifndef STDP_UPDATES_UNAVAILABLE
     stdp_update_region_t *updates = data_specification_get_region(
             regions.stdp_updates, ds_regions);
-    uint32_t post_delay_mask = synapse_dynamics_has_post_delay()
-            ? synapse_delay_mask : 0;
-    if (updates == NULL || !stdp_updates_initialise(updates, n_neurons,
-            synapse_index_mask, post_delay_mask, synapse_type_index_bits)) {
-        log_error("Invalid no-spike STDP update configuration");
-        return false;
+    if (updates != NULL) {
+        if (stdp_updates_initialise == NULL) {
+            log_error("No-spike updates require STDP");
+            return false;
+        }
+        uint32_t post_delay_mask = synapse_dynamics_has_post_delay()
+                ? synapse_delay_mask : 0;
+        if (!stdp_updates_initialise(updates, n_neurons,
+                synapse_index_mask, post_delay_mask, synapse_type_index_bits)) {
+            log_error("Invalid no-spike STDP update configuration");
+            return false;
+        }
+        synapse_dynamics_reset_post_events();
     }
 #endif
 
