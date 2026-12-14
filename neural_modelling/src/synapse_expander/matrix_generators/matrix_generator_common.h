@@ -102,7 +102,7 @@ static void *get_delay_row(uint32_t *delayed_synaptic_matrix,
 	// Work out which core the pre-index is on
 	uint32_t core = 0;
 	uint32_t remaining_pre_neurons = n_pre_neurons;
-	while (((core + 1) * n_pre_neurons_per_core) < pre_index) {
+	while (((core + 1) * n_pre_neurons_per_core) <= pre_index) {
 		core++;
 		remaining_pre_neurons -= n_pre_neurons_per_core;
 	}
