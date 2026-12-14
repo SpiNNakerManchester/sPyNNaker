@@ -133,12 +133,18 @@ ifdef TIMING_DEPENDENCE
     STDP_INCLUDES := $(STDP_INCLUDES) -include $(TIMING_DEPENDENCE_H) 
 endif
 
+# Only non-structural STDP models can opt in to deferred updates.
+ifneq ($(and $(TIMING_DEPENDENCE),$(if $(SYNAPTOGENESIS_DYNAMICS),,1)),1)
+    CFLAGS += -DSTDP_UPDATES_UNAVAILABLE
+endif
+
 ifndef SYNAPTOGENESIS_DYNAMICS
     SYNAPTOGENESIS_DYNAMICS := neuron/structural_plasticity/synaptogenesis_dynamics_static_impl.c
     SYNAPTOGENESIS_DYNAMICS_C := $(NEURON_MODIFIED_DIR)$(SYNAPTOGENESIS_DYNAMICS)
 else
     SYNAPTOGENESIS_DYNAMICS_C := $(call replace_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
     SYNAPTOGENESIS_DYNAMICS := $(call strip_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
+    STDP_INCLUDES += -DSTDP_STRUCTURAL_MODEL
     ifndef PARTNER_SELECTION
         $(error PARTNER_SELECTION is not set which is required when SYNAPTOGENESIS_DYNAMICS is set)
     endif
@@ -189,15 +195,23 @@ SOURCES = neuron/c_main.c \
 
 include $(FEC_INSTALL_DIR)/make/fec.mk
 
-FEC_OPT = $(OTIME)
+# Use the size profile for combined STDP and for verbose debug firmware.
+# The selected image is independent of the runtime update budget.
+NEURON_COMPACT = $(or $(TIMING_DEPENDENCE),$(filter DEBUG,$(SPYNNAKER_DEBUG)))
+FEC_OPT = $(if $(NEURON_COMPACT),$(OSPACE),$(OTIME))
 
 # Synapse build rules
 SYNAPSE_TYPE_COMPILE = $(CC) -DLOG_LEVEL=$(SYNAPSE_DEBUG) $(CFLAGS)
 
+# Compact the control and lookup code for combined STDP cores, leaving
+# the neuron and plasticity arithmetic in ARM mode.
+STDP_CONTROL_CC = $(if $(and $(filter 1,$(GNU)),$(TIMING_DEPENDENCE)),$(CC_THUMB),$(CC))
+STDP_CONTROL_COMPILE = $(STDP_CONTROL_CC) -DLOG_LEVEL=$(SYNAPSE_DEBUG) $(CFLAGS)
+
 $(BUILD_DIR)neuron/c_main.o: $(NEURON_MODIFIED_DIR)neuron/c_main.c
 	#c_main.c
 	-@mkdir -p $(dir $@)
-	$(SYNAPSE_TYPE_COMPILE) -o $@ $<
+	$(STDP_CONTROL_COMPILE) -o $@ $<
 
 $(BUILD_DIR)neuron/synapses.o: $(NEURON_MODIFIED_DIR)neuron/synapses.c
 	#synapses.c
@@ -212,7 +226,7 @@ $(BUILD_DIR)neuron/spike_processing.o: $(NEURON_MODIFIED_DIR)neuron/spike_proces
 $(BUILD_DIR)neuron/population_table/population_table_binary_search_impl.o: $(NEURON_MODIFIED_DIR)neuron/population_table/population_table_binary_search_impl.c
 	#population_table/population_table_binary_search_impl.c
 	-@mkdir -p $(dir $@)
-	$(SYNAPSE_TYPE_COMPILE) -o $@ $<
+	$(STDP_CONTROL_COMPILE) -o $@ $<
 
 STDP_COMPILE = $(CC) -DLOG_LEVEL=$(PLASTIC_DEBUG) $(CFLAGS) $(STDP_INCLUDES)
 

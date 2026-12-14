@@ -26,6 +26,14 @@
 #include <common/in_spikes.h>
 #include <recording.h>
 
+#include "dma_common.h"
+#include "plasticity/synapse_dynamics.h"
+
+static stdp_update_commit_t scheduled_stdp_update;
+static stdp_update_commit_t pending_stdp_write;
+static bool stdp_write_pending;
+static bool stdp_paused;
+
 //! DMA buffer structure combines the row read from SDRAM with information
 //! about the read.
 typedef struct dma_buffer {
@@ -181,6 +189,7 @@ static inline bool is_something_to_do(
         biggest_fill_size_of_input_buffer = input_buffer_filled_size;
     }
 
+check_input_buffer:
     // Are there any more spikes to process?
     while (in_spikes_get_next_spike(spike)) {
         // Enable interrupts while looking up in the master pop table,
@@ -194,6 +203,26 @@ static inline bool is_something_to_do(
 
         // Disable interrupts before checking if there is another spike
         cpsr = spin1_int_disable();
+    }
+
+    if (stdp_updates_enabled) {
+        // Allow packet reception while scanning the SDRAM registry. The DMA
+        // loop is still busy, so the packet callback only queues new input.
+        spin1_mode_restore(cpsr);
+        scheduled_stdp_update = stdp_updates_next(time);
+        if (scheduled_stdp_update.row != NULL) {
+            const stdp_update_row_t *row = scheduled_stdp_update.row;
+            *spike = 0;
+            *result = (pop_table_lookup_result_t) {
+                .row_address = (synaptic_row_t) row->address,
+                .n_bytes_to_transfer = row->n_bytes
+            };
+            return true;
+        }
+        cpsr = spin1_int_disable();
+        if (in_spikes_size() != 0) {
+            goto check_input_buffer;
+        }
     }
 
     // If nothing to do, the DMA is not busy
@@ -217,13 +246,16 @@ static inline bool is_something_to_do(
 //! \param[in,out] n_synapse_processes:
 //!     Accumulator of number of synapses processed
 //! \return Whether an actual DMA was set up or not
-static bool setup_synaptic_dma_read(dma_buffer *current_buffer,
+static bool __attribute__((noinline)) setup_synaptic_dma_read(dma_buffer *current_buffer,
         uint32_t *n_rewires, uint32_t *n_synapse_processes) {
     // Set up to store the DMA location and size to read
     spike_t spike;
     pop_table_lookup_result_t result;
     dma_n_spikes = 0;
     dma_n_rewires = 0;
+    if (stdp_updates_enabled) {
+        scheduled_stdp_update = (stdp_update_commit_t) {0};
+    }
 
     // Keep looking if there is something to do until a DMA can be done
     bool setup_done = false;
@@ -248,7 +280,9 @@ static bool setup_synaptic_dma_read(dma_buffer *current_buffer,
 
         // needs to be here to ensure that its only recording actual spike
         // processing and not the surplus DMA requests.
-        spike_processing_count++;
+        if (scheduled_stdp_update.row == NULL) {
+            spike_processing_count++;
+        }
     }
     return setup_done;
 }
@@ -257,7 +291,7 @@ static bool setup_synaptic_dma_read(dma_buffer *current_buffer,
 //! \param[in] dma_buffer_index: Index of DMA buffer to use
 //! \param[in] plastic_only: If false, write the whole synaptic row.
 //!     If true, only write the plastic data region of the synaptic row.
-static inline void setup_synaptic_dma_write(
+static void __attribute__((noinline)) setup_synaptic_dma_write(
         uint32_t dma_buffer_index, bool plastic_only) {
     // Get pointer to current buffer
     dma_buffer *buffer = &dma_buffers[dma_buffer_index];
@@ -283,6 +317,9 @@ static inline void setup_synaptic_dma_write(
 
 //! \brief Start the DMA processing loop if not already running
 static inline void start_dma_loop(void) {
+    if (stdp_paused) {
+        return;
+    }
     // If we're not already processing synaptic DMAs,
     // flag pipeline as busy and trigger a feed event
     // NOTE: locking is not used here because this is assumed to be FIQ
@@ -321,79 +358,111 @@ static void multicast_packet_pl_received_callback(uint key, uint payload) {
     }
 }
 
+static void __attribute__((noinline)) report_row_error(dma_buffer *buffer) {
+    log_error("Error processing spike 0x%.8x for address 0x%.8x (local=0x%.8x)",
+            buffer->originating_spike, buffer->sdram_writeback_address,
+            buffer->row);
+#if LOG_LEVEL >= LOG_DEBUG
+    address_t row = (address_t) buffer->row;
+    for (uint32_t i = 0; i < (buffer->n_bytes_transferred >> 2); i++) {
+        log_debug("%u: 0x%08x", i, row[i]);
+    }
+#endif
+    rt_error(RTE_SWERR);
+}
+
+#if defined(__GNUC__) && defined(__arm__)
+__attribute__((target("thumb"), optimize("Os")))
+#endif
+static void stdp_write_complete(UNUSED uint unused, UNUSED uint tag) {
+    stdp_updates_commit(pending_stdp_write);
+    stdp_write_pending = false;
+    if (!stdp_paused) {
+        setup_synaptic_dma_read(NULL, NULL, NULL);
+    }
+}
+
+//! Process a completed read, committing a scheduled update only after DMA.
+#if defined(__GNUC__) && defined(__arm__)
+__attribute__((target("thumb"), optimize("Os")))
+#endif
+static void process_dma_row(uint32_t buffer_index) {
+    dma_buffer *buffer = &dma_buffers[buffer_index];
+    uint32_t n_rewires = dma_n_rewires;
+    uint32_t n_spikes = dma_n_spikes;
+    stdp_update_commit_t update = {0};
+    if (stdp_updates_enabled) {
+        // A subsequent read must see both the new weights and row cursor.
+        buffer_being_read = N_DMA_BUFFERS;
+        update = scheduled_stdp_update;
+    } else {
+        // The original path can prefetch and combine repeated spikes.
+        setup_synaptic_dma_read(buffer, &n_rewires, &n_spikes);
+    }
+
+    bool write_back = false;
+    bool plastic_only = true;
+    if (update.row != NULL) {
+        uint32_t cursor = update.row->cursor;
+        write_back = synapse_dynamics_update_without_spike(
+                buffer->row, update.time, &cursor);
+        update.time = cursor;
+    } else {
+        for (uint32_t i = n_rewires; i > 0; i--) {
+            if (synaptogenesis_row_restructure(time, buffer->row)) {
+                write_back = true;
+                plastic_only = false;
+                n_successful_rewires++;
+            }
+        }
+        for (uint32_t i = n_spikes; i > 0; i--) {
+            bool write_back_now = false;
+            bool ok;
+            if (stdp_updates_enabled) {
+                ok = synapses_process_synaptic_row_with_update(
+                        time, buffer->colour, buffer->colour_mask, buffer->row,
+                        buffer->sdram_writeback_address,
+                        buffer->n_bytes_transferred, &write_back_now, &update);
+            } else {
+                ok = synapses_process_synaptic_row(time, buffer->colour,
+                        buffer->colour_mask, buffer->row, &write_back_now);
+            }
+            if (!ok) {
+                report_row_error(buffer);
+            }
+            write_back |= write_back_now;
+        }
+    }
+
+    if (write_back) {
+        if (stdp_updates_enabled) {
+            pending_stdp_write = update;
+            stdp_write_pending = true;
+        }
+        setup_synaptic_dma_write(buffer_index, plastic_only);
+    } else if (stdp_updates_enabled && !stdp_paused) {
+        setup_synaptic_dma_read(NULL, NULL, NULL);
+    }
+}
+
 //! \brief Called when a DMA completes
 //! \param unused: unused
 //! \param[in] tag: What sort of DMA has finished?
 static void dma_complete_callback(UNUSED uint unused, UNUSED uint tag) {
-
-    // increment the dma complete count for provenance generation
     dma_complete_count++;
-
-    // Get pointer to current buffer
-    uint32_t current_buffer_index = buffer_being_read;
-    dma_buffer *current_buffer = &dma_buffers[current_buffer_index];
-
-    // Start the next DMA transfer and get a count of the rewires and spikes
-    // that can be done on this row now (there might be more while the DMA
-    // was in progress).  Note that either dma_n_rewires or dma_n_spikes is set
-    // to 1 here, with the other being 0.  We take a copy of the count and this
-    // is the value added to for this processing, as setup_synaptic_dma will
-    // count repeats of the current spike
-    uint32_t n_rewires = dma_n_rewires;
-    uint32_t n_spikes = dma_n_spikes;
-    setup_synaptic_dma_read(current_buffer, &n_rewires, &n_spikes);
-
-    // Assume no write back but assume any write back is plastic only
-    bool write_back = false;
-    bool plastic_only = true;
-
-    // If rewiring, do rewiring first
-    for (uint32_t i = n_rewires; i > 0; i--) {
-        if (synaptogenesis_row_restructure(time, current_buffer->row)) {
-            write_back = true;
-            plastic_only = false;
-            n_successful_rewires++;
-        }
-    }
-
-    // Process synaptic row repeatedly for any upcoming spikes
-    while (n_spikes > 0) {
-
-        // Process synaptic row, writing it back if it's the last time
-        // it's going to be processed
-        bool write_back_now = false;
-        if (!synapses_process_synaptic_row(
-                time, current_buffer->colour, current_buffer->colour_mask,
-				current_buffer->row, &write_back_now)) {
-            log_error(
-                    "Error processing spike 0x%.8x for address 0x%.8x"
-                    " (local=0x%.8x)",
-                    current_buffer->originating_spike,
-                    current_buffer->sdram_writeback_address,
-                    current_buffer->row);
-
-            // Print out the row for debugging
-            address_t row = (address_t) current_buffer->row;
-            for (uint32_t i = 0;
-                    i < (current_buffer->n_bytes_transferred >> 2); i++) {
-                log_error("%u: 0x%08x", i, row[i]);
-            }
-            rt_error(RTE_SWERR);
-        }
-
-        write_back |= write_back_now;
-        n_spikes--;
-    }
-
-    if (write_back) {
-        setup_synaptic_dma_write(current_buffer_index, plastic_only);
-    }
+    process_dma_row(buffer_being_read);
 }
 
 //! \brief Called when a user event is received
 //! \param unused0: unused
 //! \param unused1: unused
 void user_event_callback(UNUSED uint unused0, UNUSED uint unused1) {
+    if (stdp_updates_enabled) {
+        if (!stdp_paused) {
+            setup_synaptic_dma_read(NULL, NULL, NULL);
+        }
+        return;
+    }
     // Reset the counters as this is a new process
     dma_n_rewires = 0;
     dma_n_spikes = 0;
@@ -413,9 +482,11 @@ void user_event_callback(UNUSED uint unused0, UNUSED uint unused1) {
 void spike_processing_clear_input_buffer(timer_t time) {
     uint32_t n_spikes = in_spikes_size();
     if (clear_input_buffers_of_late_packets) {
-        spin1_dma_flush();
+        if (!stdp_updates_enabled) {
+            spin1_dma_flush();
+            dma_busy = false;
+        }
         in_spikes_clear();
-        dma_busy = false;
     }
 
     // Record the number of packets received last timer tick
@@ -459,6 +530,10 @@ bool spike_processing_initialise( // EXPORTED
             multicast_packet_pl_received_callback, mc_packet_callback_priority);
     simulation_dma_transfer_done_callback_on(
             DMA_TAG_READ_SYNAPTIC_ROW, dma_complete_callback);
+    if (stdp_updates_enabled) {
+        simulation_dma_transfer_done_callback_on(
+                DMA_TAG_WRITE_PLASTIC_REGION, stdp_write_complete);
+    }
     spin1_callback_on(USER_EVENT, user_event_callback, user_event_priority);
 
     return true;
@@ -481,4 +556,36 @@ bool spike_processing_do_rewiring(int number_of_rewires) {
     // enable interrupts
     spin1_mode_restore(cpsr);
     return true;
+}
+
+void spike_processing_do_stdp_updates(timer_t local_time) {
+    uint32_t cpsr = spin1_int_disable();
+    if (local_time == time) {
+        stdp_paused = false;
+        stdp_updates_begin_timestep(local_time);
+        start_dma_loop();
+    }
+    spin1_mode_restore(cpsr);
+}
+
+void spike_processing_pause_stdp_updates(void) {
+    uint32_t cpsr = spin1_int_disable();
+    stdp_paused = true;
+    if (buffer_being_read < N_DMA_BUFFERS &&
+            scheduled_stdp_update.row == NULL) {
+        // Finish an in-flight real spike before the host can read weights.
+        // A pending background read is safe to cancel: it changed no state.
+        wait_for_dma_to_complete();
+        spin1_dma_flush();
+        process_dma_row(buffer_being_read);
+    }
+    if (stdp_write_pending) {
+        wait_for_dma_to_complete();
+        stdp_updates_commit(pending_stdp_write);
+        stdp_write_pending = false;
+    }
+    spin1_dma_flush();
+    buffer_being_read = N_DMA_BUFFERS;
+    dma_busy = false;
+    spin1_mode_restore(cpsr);
 }

@@ -225,7 +225,7 @@ bool synapse_dynamics_process_plastic_synapses(
         synapse_row_plastic_data_t *plastic_region_address,
         synapse_row_fixed_part_t *fixed_region,
         weight_t *ring_buffers, uint32_t time, uint32_t colour_delay,
-        bool *write_back) {
+        UNUSED uint32_t *last_update_time, bool *write_back) {
 
     // If the flag is set, this is neuromodulation
     if (plastic_region_address->is_update) {

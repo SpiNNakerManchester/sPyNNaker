@@ -69,12 +69,19 @@ ifdef TIMING_DEPENDENCE
     STDP_INCLUDES := $(STDP_INCLUDES) -include $(TIMING_DEPENDENCE_H) 
 endif
 
+# Only non-structural STDP models can opt in to deferred updates.
+ifneq ($(and $(TIMING_DEPENDENCE),$(if $(SYNAPTOGENESIS_DYNAMICS),,1)),1)
+    CFLAGS += -DSTDP_UPDATES_UNAVAILABLE
+endif
+
 ifndef SYNAPTOGENESIS_DYNAMICS
     SYNAPTOGENESIS_DYNAMICS := neuron/structural_plasticity/synaptogenesis_dynamics_static_impl.c
     SYNAPTOGENESIS_DYNAMICS_C := $(NEURON_MODIFIED_DIR)$(SYNAPTOGENESIS_DYNAMICS)
 else
     SYNAPTOGENESIS_DYNAMICS_C := $(call replace_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
     SYNAPTOGENESIS_DYNAMICS := $(call strip_source_dirs,$(SYNAPTOGENESIS_DYNAMICS))
+    STDP_INCLUDES += -DSTDP_STRUCTURAL_MODEL
+    STRUCTURAL_MODEL := 1
     ifndef PARTNER_SELECTION
         $(error PARTNER_SELECTION is not set which is required when SYNAPTOGENESIS_DYNAMICS is set)
     endif
@@ -124,7 +131,9 @@ SOURCES = neuron/c_main_synapses.c \
 
 include $(FEC_INSTALL_DIR)/make/fec.mk
 
-FEC_OPT = $(OTIME)
+# Rewiring and debug traces increase the size of the STDP firmware.
+STDP_COMPACT = $(or $(STRUCTURAL_MODEL),$(filter DEBUG,$(SPYNNAKER_DEBUG)))
+FEC_OPT = $(if $(and $(STDP_COMPACT),$(TIMING_DEPENDENCE)),$(OSPACE),$(OTIME))
 
 # Synapse build rules
 SYNAPSE_TYPE_COMPILE = $(CC) -DLOG_LEVEL=$(SYNAPSE_DEBUG) $(CFLAGS)

@@ -40,13 +40,34 @@ bool synapse_dynamics_initialise(
 //! \param[in] fixed_region: Where the fixed data is
 //! \param[in,out] ring_buffers: The ring buffers
 //! \param[in] time: The current simulation time
-//! \param[out] Whether to write back anything
+//! \param[in,out] last_update_time: Optional cursor for an actively tracked row
+//! \param[out] write_back: Whether to write back anything
 //! \return Whether the processing was successful or not
 bool synapse_dynamics_process_plastic_synapses(
         synapse_row_plastic_data_t *plastic_region_data,
         synapse_row_fixed_part_t *fixed_region,
         weight_t *ring_buffers, uint32_t time, uint32_t colour_delay,
-        bool *write_back);
+        uint32_t *last_update_time, bool *write_back);
+
+//! \brief Apply deferred STDP events without emitting a presynaptic spike.
+//! \details The caller must only use active rows and a completed time that
+//!     does not overtake any unprocessed events.
+//! \param[in,out] row: The synaptic row in local memory
+//! \param[in] time: Apply events through this simulation time
+//! \param[in,out] last_update_time: The update cursor for this row
+//! \return True if the plastic part of the row needs writing back
+__attribute__((weak)) bool synapse_dynamics_update_without_spike(
+        synaptic_row_t row, uint32_t time, uint32_t *last_update_time);
+
+//! Get the initial cursor from a row that supports no-spike updates.
+//! Static, empty and neuromodulation-input rows have no update cursor.
+__attribute__((weak)) bool synapse_dynamics_get_update_cursor(synaptic_row_t row, uint32_t *cursor);
+
+//! Whether post events are delayed before updating a row.
+__attribute__((weak)) bool synapse_dynamics_has_post_delay(void);
+
+//! Reset post-event state for an opted-in simulation after a time reset.
+__attribute__((weak)) void synapse_dynamics_reset_post_events(void);
 
 //! \brief Inform the synapses that the neuron fired
 //! \param[in] time: The current simulation time
