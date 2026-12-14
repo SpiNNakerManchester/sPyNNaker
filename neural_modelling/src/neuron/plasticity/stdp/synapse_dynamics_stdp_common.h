@@ -101,6 +101,20 @@ typedef struct fixed_stdp_synapse {
 
 //! Configuration parameters
 static stdp_params params;
+static uint32_t stdp_weight_format;
+#ifdef STDP_S1615_WEIGHTS
+static const uint32_t *stdp_ring_shifts;
+#endif
+
+static inline weight_t stdp_weight_to_ring(
+        stdp_stored_weight_t stored_weight, uint32_t synapse_type) {
+#ifdef STDP_S1615_WEIGHTS
+    return synaptic_weight_for_ring(stored_weight, stdp_ring_shifts[synapse_type]);
+#else
+    (void) synapse_type;
+    return synaptic_weight16_for_ring(stored_weight, stdp_weight_format);
+#endif
+}
 
 //! \brief The history data of post-events
 static post_event_history_t *post_event_history;
@@ -125,6 +139,18 @@ static inline bool synapse_dynamics_stdp_init(
     // Load parameters
     stdp_params *sdram_params = (stdp_params *) *address;
     spin1_memcpy(params, sdram_params, sizeof(stdp_params));
+    stdp_weight_format = params->backprop_delay >> WEIGHT_FORMAT_SHIFT;
+    params->backprop_delay &= WEIGHT_PAYLOAD_MASK;
+#ifdef STDP_S1615_WEIGHTS
+    if (stdp_weight_format != WEIGHT_FORMAT_S1615) {
+        return false;
+    }
+    stdp_ring_shifts = ring_buffer_to_input_buffer_left_shifts;
+#else
+    if (stdp_weight_format >= WEIGHT_FORMAT_S1615) {
+        return false;
+    }
+#endif
 
     // Load timing dependence data
     address_t weight_region_address = timing_initialise(
@@ -136,7 +162,7 @@ static inline bool synapse_dynamics_stdp_init(
     // Load weight dependence data
     address_t weight_result = weight_initialise(
             weight_region_address, n_synapse_types,
-            ring_buffer_to_input_buffer_left_shifts);
+            ring_buffer_to_input_buffer_left_shifts, stdp_weight_format);
     if (weight_result == NULL) {
         return false;
     }

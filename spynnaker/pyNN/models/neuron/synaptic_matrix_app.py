@@ -35,6 +35,8 @@ from spynnaker.pyNN.models.neuron. \
     synapse_dynamics.abstract_synapse_dynamics_structural import (
         AbstractSynapseDynamicsStructural,
     )
+from spynnaker.pyNN.models.neuron.synapse_dynamics. \
+    abstract_sdram_synapse_dynamics import AbstractSDRAMSynapseDynamics
 from spynnaker.pyNN.spynnaker_types import WeightScales
 
 from .generator_data import GeneratorData
@@ -131,6 +133,11 @@ class SynapticMatrixApp:
         self.__app_key_info = app_key_info
         self.__delay_app_key_info = delay_app_key_info
         self.__weight_scales = weight_scales
+        dynamics = synapse_info.synapse_dynamics
+        if isinstance(dynamics, AbstractSDRAMSynapseDynamics):
+            dynamics.validate_weight_storage(
+                synapse_info, weight_scales[synapse_info.synapse_type],
+                app_edge.post_vertex.weight_scale)
 
         self.__matrix_size = (
             self.__app_edge.pre_vertex.n_atoms *
@@ -360,7 +367,8 @@ class SynapticMatrixApp:
                 self.__n_synapse_types, self.__weight_scales,
                 post_vertex_slice, self.__app_edge.pre_vertex.n_atoms,
                 post_vertex_max_delay_ticks,
-                self.__max_row_info, self.__max_atoms_per_core))
+                self.__max_row_info, self.__max_atoms_per_core,
+                self.__app_edge.post_vertex.weight_scale))
 
     def get_generator_data(self) -> GeneratorData:
         """
@@ -426,7 +434,8 @@ class SynapticMatrixApp:
                 self.__app_edge.pre_vertex.n_atoms,
                 self.__max_row_info.undelayed_max_words,
                 self.__n_synapse_types, self.__weight_scales, block, False,
-                splitter.max_support_delay(), self.__max_atoms_per_core))
+                splitter.max_support_delay(), self.__max_atoms_per_core,
+                self.__app_edge.post_vertex.weight_scale))
         if self.__delay_syn_mat_offset is not None:
             if self.__download_delay_index is not None:
                 assert buffers is not None
@@ -440,7 +449,8 @@ class SynapticMatrixApp:
                 self.__app_edge.pre_vertex.n_atoms,
                 self.__max_row_info.delayed_max_words,
                 self.__n_synapse_types, self.__weight_scales, block, True,
-                splitter.max_support_delay(), self.__max_atoms_per_core))
+                splitter.max_support_delay(), self.__max_atoms_per_core,
+                self.__app_edge.post_vertex.weight_scale))
 
         return connections
 

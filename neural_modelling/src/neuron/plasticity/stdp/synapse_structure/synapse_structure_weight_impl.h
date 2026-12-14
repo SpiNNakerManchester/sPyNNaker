@@ -23,14 +23,14 @@
 // Structures
 //---------------------------------------
 //! Plastic synapse types are just weights;
-typedef weight_t plastic_synapse_t;
+typedef stdp_stored_weight_t plastic_synapse_t;
 
 //! The update state is purely a weight state
 typedef weight_state_t update_state_t;
 
 // The final state is just a weight as this is
 //! Both the weight and the synaptic word
-typedef weight_t final_state_t;
+typedef stdp_stored_weight_t final_state_t;
 
 #include "synapse_structure.h"
 
@@ -59,7 +59,7 @@ static inline final_state_t synapse_structure_get_final_state(
 //! \brief Get the final weight from the final state
 //! \param[in] final_state: the final state
 //! \return the final weight
-static inline weight_t synapse_structure_get_final_weight(
+static inline stdp_stored_weight_t synapse_structure_get_final_weight(
         final_state_t final_state) {
     return final_state;
 }

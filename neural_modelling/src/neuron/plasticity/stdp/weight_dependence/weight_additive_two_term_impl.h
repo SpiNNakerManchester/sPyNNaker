@@ -61,11 +61,11 @@ typedef struct weight_state_t {
  * \return The initial weight state.
  */
 static inline weight_state_t weight_get_initial(
-        weight_t weight, index_t synapse_type) {
+        stdp_stored_weight_t weight, index_t synapse_type) {
     extern plasticity_weight_region_data_t *plasticity_weight_region_data;
     extern uint32_t *weight_shift;
 
-    accum s1615_weight = kbits(weight << weight_shift[synapse_type]);
+    accum s1615_weight = kbits((uint32_t) weight << weight_shift[synapse_type]);
 
     return (weight_state_t) {
         .weight = s1615_weight,
@@ -108,8 +108,8 @@ static inline weight_state_t weight_two_term_apply_potentiation(
  * \param[in] state: The updated weight state
  * \return The new weight.
  */
-static inline weight_t weight_get_final(weight_state_t state) {
-    return (weight_t) (bitsk(state.weight) >> state.weight_shift);
+static inline stdp_stored_weight_t weight_get_final(weight_state_t state) {
+    return (stdp_stored_weight_t) (bitsk(state.weight) >> state.weight_shift);
 }
 
 static inline void weight_decay(weight_state_t *state, int32_t decay) {

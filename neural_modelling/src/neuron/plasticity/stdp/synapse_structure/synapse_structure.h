@@ -45,7 +45,7 @@ static final_state_t synapse_structure_get_final_state(
 //! \brief Get the final weight from the final state
 //! \param[in] final_state: the final state
 //! \return the final weight
-static weight_t synapse_structure_get_final_weight(
+static stdp_stored_weight_t synapse_structure_get_final_weight(
         final_state_t final_state);
 
 //! \brief Get the final plastic synapse data from the final state

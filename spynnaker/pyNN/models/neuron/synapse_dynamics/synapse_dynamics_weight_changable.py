@@ -219,7 +219,8 @@ class SynapseDynamicsWeightChangable(
             connection_row_indices: NDArray[integer], n_rows: int,
             n_synapse_types: int,
             max_n_synapses: int, max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales) -> tuple[
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0) -> tuple[
                 list[NDArray[uint32]], list[NDArray[uint32]],
                 NDArray[uint32], NDArray[uint32]]:
         raise NotImplementedError(
@@ -252,7 +253,8 @@ class SynapseDynamicsWeightChangable(
             pp_data: list[NDArray[uint32]], fp_size: NDArray[uint32],
             fp_data: list[NDArray[uint32]],
             max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales) -> ConnectionsArray:
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0) -> ConnectionsArray:
         logger.warning(
             "Weights are only changed when a pre-spike arrives after a"
             " change-spike has been received, and so the weights might"

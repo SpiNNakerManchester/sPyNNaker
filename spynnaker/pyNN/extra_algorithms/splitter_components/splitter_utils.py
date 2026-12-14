@@ -50,4 +50,5 @@ def is_direct_poisson_source(
             pre_vertex.n_atoms == post_vertex.n_atoms and
             isinstance(connector, OneToOneConnector) and
             isinstance(dynamics, SynapseDynamicsStatic) and
+            dynamics.weight_fractional_bits == 0 and
             delay == SpynnakerDataView().get_simulation_time_step_ms())

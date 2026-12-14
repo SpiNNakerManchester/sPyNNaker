@@ -32,6 +32,7 @@ MODELS = IF_curr_exp \
 ifneq ($(SPYNNAKER_DEBUG), DEBUG)
     MODELS += external_device_lif_control \
               IF_curr_exp_stdp_mad_pair_additive \
+              IF_curr_exp_stdp_mad_pair_additive_s1615_weights \
               IF_curr_exp_stdp_mad_pair_multiplicative \
               IF_cond_exp_stdp_mad_pair_additive \
               IF_curr_exp_stdp_mad_recurrent_dual_fsm_multiplicative \

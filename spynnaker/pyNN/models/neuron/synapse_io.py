@@ -293,7 +293,7 @@ def get_synapses(
             synapse_info.synapse_dynamics,
             max_row_info.undelayed_max_n_synapses,
             max_row_info.undelayed_max_words, max_atoms_per_core,
-            ring_buffer_weight_scales)
+            ring_buffer_weight_scales, app_edge.post_vertex.weight_scale)
         del undelayed_row_indices
     del undelayed_connections
 
@@ -320,7 +320,7 @@ def get_synapses(
             n_synapse_types, synapse_info.synapse_dynamics,
             max_row_info.delayed_max_n_synapses,
             max_row_info.delayed_max_words, max_atoms_per_core,
-            ring_buffer_weight_scales)
+            ring_buffer_weight_scales, app_edge.post_vertex.weight_scale)
         del delayed_row_indices
     del delayed_connections
 
@@ -332,7 +332,8 @@ def _get_row_data(
         n_rows: int, n_synapse_types: int,
         synapse_dynamics: AbstractSynapseDynamics, max_row_n_synapses: int,
         max_row_n_words: int, max_atoms_per_core: int,
-        ring_buffer_weight_scales: WeightScales) -> _RowData:
+        ring_buffer_weight_scales: WeightScales,
+        global_weight_scale: float = 1.0) -> _RowData:
     """
     :param connections:
         The connections to convert; the dtype is
@@ -349,6 +350,7 @@ def _get_row_data(
     :param max_atoms_per_core: The maximum number of atoms per core
     :param ring_buffer_weight_scales:
         The scaling of the weights for the ring buffers of each synapse type
+    :param global_weight_scale: The weight scale used by the neuron model
     """
     fp_data: NDArray[uint32] | list[NDArray[uint32]]
     pp_data: NDArray[uint32] | list[NDArray[uint32]]
@@ -377,7 +379,7 @@ def _get_row_data(
             synapse_dynamics.get_plastic_synaptic_data(
                 connections, row_indices, n_rows, n_synapse_types,
                 max_row_n_synapses, max_atoms_per_core,
-                ring_buffer_weight_scales)
+                ring_buffer_weight_scales, global_weight_scale)
 
     # Add some padding
     row_lengths = [
@@ -402,7 +404,8 @@ def convert_to_connections(
         ring_buffer_weight_scales: WeightScales,
         data: bytearray | bytes | memoryview | NDArray | None,
         delayed: bool, post_vertex_max_delay_ticks: int,
-        max_atoms_per_core: int) -> ConnectionsArray:
+        max_atoms_per_core: int,
+        global_weight_scale: float = 1.0) -> ConnectionsArray:
     """
     Read the synapses for a given projection synapse information
     object out of the given data and convert to connection data
@@ -426,6 +429,7 @@ def convert_to_connections(
         The maximum delayed ticks supported from post vertex
     :param max_atoms_per_core:
         The maximum number of atoms on a core
+    :param global_weight_scale: The weight scale used by the neuron model
     :return: The connections read from the data; the dtype is
         :py:const:`~.NUMPY_CONNECTORS_DTYPE`
     """
@@ -449,7 +453,7 @@ def convert_to_connections(
         connections = _read_plastic_data(
             dynamics, n_pre_atoms, n_synapse_types, row_data, delayed,
             post_vertex_max_delay_ticks, max_atoms_per_core,
-            ring_buffer_weight_scales)
+            ring_buffer_weight_scales, global_weight_scale)
     else:
         raise TypeError(f"{dynamics=} has unexpected type {type(dynamics)}")
 
@@ -474,7 +478,8 @@ def read_all_synapses(
         synapse_info: SynapseInformation, n_synapse_types: int,
         ring_buffer_weight_scales: WeightScales, post_vertex_slice: Slice,
         n_pre_atoms: int, post_vertex_max_delay_ticks: int,
-        max_row_info: MaxRowInfo, max_atoms_per_core: int
+        max_row_info: MaxRowInfo, max_atoms_per_core: int,
+        global_weight_scale: float = 1.0
         ) -> ConnectionsArray:
     """
     Read the synapses for a given projection synapse information
@@ -499,6 +504,7 @@ def read_all_synapses(
         The maximum information for each of the rows
     :param max_atoms_per_core:
         The maximum number of atoms on a core
+    :param global_weight_scale: The weight scale used by the neuron model
     :return: The connections read from the data; the dtype is
         :py:const:`~.NUMPY_CONNECTORS_DTYPE`
     """
@@ -508,11 +514,11 @@ def read_all_synapses(
     connections.append(convert_to_connections(
         synapse_info, post_vertex_slice, n_pre_atoms, max_row_length,
         n_synapse_types, ring_buffer_weight_scales, data, False,
-        post_vertex_max_delay_ticks, max_atoms_per_core))
+        post_vertex_max_delay_ticks, max_atoms_per_core, global_weight_scale))
     connections.append(convert_to_connections(
         synapse_info, post_vertex_slice, n_pre_atoms, delayed_max_row_length,
         n_synapse_types, ring_buffer_weight_scales, delayed_data, True,
-        post_vertex_max_delay_ticks, max_atoms_per_core))
+        post_vertex_max_delay_ticks, max_atoms_per_core, global_weight_scale))
 
     # Join the connections into a single list and return it
     return numpy.concatenate(connections)
@@ -612,7 +618,8 @@ def _read_plastic_data(
         dynamics: AbstractPlasticSynapseDynamics, n_pre_atoms: int,
         n_synapse_types: int, row_data: _RowData | None, delayed: bool,
         post_vertex_max_delay_ticks: int, max_atoms_per_core: int,
-        ring_buffer_weight_scales: WeightScales) -> ConnectionsArray:
+        ring_buffer_weight_scales: WeightScales,
+        global_weight_scale: float) -> ConnectionsArray:
     """
     Read plastic data from raw data.
 
@@ -628,6 +635,7 @@ def _read_plastic_data(
     :param max_atoms_per_core: The maximum number of atoms on a core
     :param ring_buffer_weight_scales:
         The scaling of the weights for the ring buffers of each synapse type
+    :param global_weight_scale: The weight scale used by the neuron model
     :return: the connections read with dtype
         :py:const:`~.NUMPY_CONNECTORS_DTYPE`
     """
@@ -637,7 +645,7 @@ def _read_plastic_data(
         row_data, dynamics)
     connections = dynamics.read_plastic_synaptic_data(
         n_synapse_types, pp_size, pp_data, fp_size, fp_data,
-        max_atoms_per_core, ring_buffer_weight_scales)
+        max_atoms_per_core, ring_buffer_weight_scales, global_weight_scale)
 
     if delayed:
         n_synapses = dynamics.get_n_synapses_in_rows(pp_size, fp_size)
