@@ -88,6 +88,7 @@
 #ifndef _SYNAPSE_ROW_H_
 #define _SYNAPSE_ROW_H_
 
+#include <common/synaptic_weight_format.h>
 #include <common/neuron-typedefs.h>
 
 //! how many bits the synapse weight will take
@@ -155,7 +156,7 @@ static inline synapse_row_fixed_part_t *synapse_row_fixed_region(
 //! \return Size of the fixed region of the row (in words)
 static inline size_t synapse_row_num_fixed_synapses(
         const synapse_row_fixed_part_t *fixed) {
-    return fixed->num_fixed;
+    return fixed->num_fixed & WEIGHT_PAYLOAD_MASK;
 }
 
 //! \brief Get the number of plastic controls in the row
@@ -171,7 +172,7 @@ static inline size_t synapse_row_num_plastic_controls(
 //! \return Address of the fixed-plastic region of the row
 static inline control_t *synapse_row_plastic_controls(
         synapse_row_fixed_part_t *fixed) {
-    return (control_t *) &fixed->data[fixed->num_fixed];
+    return (control_t *) &fixed->data[synapse_row_num_fixed_synapses(fixed)];
 }
 
 //! \brief The array of fixed weights in the row

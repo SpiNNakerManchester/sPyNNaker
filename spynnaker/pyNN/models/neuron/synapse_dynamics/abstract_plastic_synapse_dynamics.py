@@ -48,7 +48,8 @@ class AbstractPlasticSynapseDynamics(
             connection_row_indices: NDArray[integer], n_rows: int,
             n_synapse_types: int,
             max_n_synapses: int, max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0
             ) -> (tuple[NDArray[uint32], NDArray[uint32],
                         NDArray[uint32], NDArray[uint32]] |
                   tuple[list[NDArray[uint32]], list[NDArray[uint32]],
@@ -73,6 +74,7 @@ class AbstractPlasticSynapseDynamics(
         :param n_synapse_types: The number of synapse types
         :param max_n_synapses: The maximum number of synapses to generate
         :param max_atoms_per_core: The maximum number of atoms on a core
+        :param global_weight_scale: The weight scale used by the neuron model
         :param ring_buffer_weight_scales:
             The ring buffer scaling of the weights for each synapse type.  This
             does not have to be used in the storage of synapses, but could
@@ -118,7 +120,8 @@ class AbstractPlasticSynapseDynamics(
             pp_size: NDArray[uint32], pp_data: list[NDArray[uint32]],
             fp_size: NDArray[uint32], fp_data: list[NDArray[uint32]],
             max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales) -> ConnectionsArray:
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0) -> ConnectionsArray:
         """
         Read the connections indicated in the connection indices from the
         data in `pp_data` and `fp_data`.
@@ -130,6 +133,7 @@ class AbstractPlasticSynapseDynamics(
         :param fp_data: 2D
         :param max_atoms_per_core:
         :param ring_buffer_weight_scales:
+        :param global_weight_scale: The weight scale used by the neuron model
         :return:
             array with columns ``source``, ``target``, ``weight``, ``delay``
         """

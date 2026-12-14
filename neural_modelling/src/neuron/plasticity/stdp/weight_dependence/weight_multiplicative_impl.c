@@ -41,7 +41,7 @@ typedef struct {
 //---------------------------------------
 address_t weight_initialise(
         address_t address, uint32_t n_synapse_types,
-        uint32_t *ring_buffer_to_input_buffer_left_shifts) {
+        uint32_t *ring_buffer_to_input_buffer_left_shifts, uint32_t weight_format) {
     // Copy plasticity region data from address
     // **NOTE** this seems somewhat safer than relying on sizeof
     plasticity_weight_region_data_t *dtcm_copy = plasticity_weight_region_data =
@@ -65,7 +65,8 @@ address_t weight_initialise(
         dtcm_copy[s].a2_minus = config->a2_minus;
 
         // Copy weight shift
-        weight_shift[s] = ring_buffer_to_input_buffer_left_shifts[s];
+        weight_shift[s] = stdp_weight_to_accum_shift(
+                ring_buffer_to_input_buffer_left_shifts[s], weight_format);
 
         log_debug("\tSynapse type %u: Min weight:%d, Max weight:%d, A2+:%d, A2-:%d,"
                 " Weight multiply right shift:%u",

@@ -23,6 +23,7 @@
 #include <debug.h>
 #include <delay_extension/delay_extension.h>
 #include "matrix_generator_common.h"
+#include <common/synaptic_weight_format.h>
 #include <synapse_expander/generator_types.h>
 #include <utils.h>
 
@@ -188,7 +189,7 @@ static bool matrix_generator_static_write_synapse(void *generator,
     uint32_t pos;
     if (delay_and_stage.stage == 0) {
         row = get_row(data->synaptic_matrix, data->max_row_n_words, pre_index);
-        pos = row->fixed_fixed_size;
+        pos = row->fixed_fixed_size & WEIGHT_PAYLOAD_MASK;
         if (pos >= data->max_row_n_words) {
             log_warning("Row %u at 0x%08x of matrix 0x%08x is already full (%u of %u)",
                     pre_index, row, data->synaptic_matrix, pos, data->max_row_n_words);
@@ -198,7 +199,7 @@ static bool matrix_generator_static_write_synapse(void *generator,
         row = get_delay_row(data->delayed_synaptic_matrix,
                 data->max_delayed_row_n_words, pre_index, delay_and_stage.stage,
                 data->n_pre_neurons_per_core, data->max_stage, data->n_pre_neurons);
-        pos = row->fixed_fixed_size;
+        pos = row->fixed_fixed_size & WEIGHT_PAYLOAD_MASK;
         if (pos >= data->max_delayed_row_n_words) {
             log_warning("Row %u, stage %u at 0x%08x of delayed matrix 0x%08x"
             		"is already full (%u of %u)",
@@ -208,11 +209,16 @@ static bool matrix_generator_static_write_synapse(void *generator,
         }
     }
 
-    uint16_t scaled_weight = rescale_weight(weight, weight_scale);
+    uint32_t fractional_bits = data->delay_bits >> WEIGHT_FORMAT_SHIFT;
+    uint16_t scaled_weight = fractional_bits == 0 ?
+            rescale_weight(weight, weight_scale) :
+            synaptic_weight_encode(bitsk(weight), bitsulk(weight_scale),
+                    15 - fractional_bits, UINT16_MAX);
 
-    row->fixed_fixed_size = pos + 1;
+    row->fixed_fixed_size = (pos + 1) |
+            (fractional_bits << WEIGHT_FORMAT_SHIFT);
     row->fixed_fixed_data[pos] = build_static_word(scaled_weight, delay_and_stage.delay,
             data->synapse_type, post_index, data->synapse_type_bits,
-            data->synapse_index_bits, data->delay_bits);
+            data->synapse_index_bits, data->delay_bits & WEIGHT_PAYLOAD_MASK);
     return true;
 }

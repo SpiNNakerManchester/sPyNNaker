@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from __future__ import annotations
+
 import math
+from typing import TYPE_CHECKING
 
 import numpy
 from numpy import floating, integer, uint32
@@ -25,6 +28,9 @@ from spinn_front_end_common.interface.ds import DataSpecificationBase
 from .abstract_has_parameter_names import AbstractHasParameterNames
 from .abstract_synapse_dynamics import AbstractSynapseDynamics
 
+if TYPE_CHECKING:
+    from spynnaker.pyNN.models.neural_projections import SynapseInformation
+
 
 class AbstractSDRAMSynapseDynamics(
         AbstractSynapseDynamics, AbstractHasParameterNames):
@@ -33,6 +39,17 @@ class AbstractSDRAMSynapseDynamics(
     """
 
     __slots__ = ()
+
+    def validate_weight_storage(
+            self, synapse_info: SynapseInformation, ring_buffer_scale: float,
+            global_weight_scale: float) -> None:
+        """
+        Validate weight storage before either matrix generator runs.
+
+        :param synapse_info: The projection that will be stored.
+        :param ring_buffer_scale: Ring buffer scale for this receptor.
+        :param global_weight_scale: The receiving model's global scale.
+        """
 
     @abstractmethod
     def is_same_as(self, synapse_dynamics: AbstractSynapseDynamics) -> bool:

@@ -40,6 +40,10 @@ from .abstract_generate_on_machine import (
 )
 from .abstract_static_synapse_dynamics import AbstractStaticSynapseDynamics
 from .synapse_dynamics_neuromodulation import SynapseDynamicsNeuromodulation
+from .synaptic_weight_format import (
+    WEIGHT_FORMAT_SHIFT, WEIGHT_MASK, encode_weights, storage_scales,
+    validate_weight_fractional_bits, validate_weight_range,
+)
 
 if TYPE_CHECKING:
     from spynnaker.pyNN.models.neural_projections import (
@@ -63,22 +67,29 @@ class SynapseDynamicsStatic(
 
     __slots__ = [
         # padding to add to a synaptic row for synaptic rewiring
-        "__pad_to_length"]
+        "__pad_to_length", "__weight_fractional_bits"]
 
     def __init__(
             self, weight: _InTypes = StaticSynapse.default_parameters[
                 'weight'],
             delay: _InTypes = None,
-            pad_to_length: int | None = None):
+            pad_to_length: int | None = None,
+            weight_fractional_bits: int = 0):
 
         """
         :param weight:
         :param delay: Use ``None`` to get the simulator default minimum delay.
         :param pad_to_length:
+        :param weight_fractional_bits:
+            Extra fractional bits in the stored 16-bit weight relative to the
+            ring buffer (0 to 15). Each extra bit halves the largest
+            storable weight.
         """
         super(AbstractStaticSynapseDynamics, self).__init__(
             delay=delay, weight=weight)
         self.__pad_to_length = pad_to_length
+        self.__weight_fractional_bits = validate_weight_fractional_bits(
+            weight_fractional_bits)
 
     @overrides(AbstractStaticSynapseDynamics.merge)
     def merge(self, synapse_dynamics: AbstractSynapseDynamics
@@ -115,6 +126,15 @@ class SynapseDynamicsStatic(
         # Nothing to do here
         pass
 
+    @overrides(AbstractStaticSynapseDynamics.validate_weight_storage)
+    def validate_weight_storage(
+            self, synapse_info: SynapseInformation, ring_buffer_scale: float,
+            global_weight_scale: float) -> None:
+        if self.__weight_fractional_bits:
+            validate_weight_range(self.get_weight_maximum(
+                synapse_info.connector, synapse_info), ring_buffer_scale,
+                self.__weight_fractional_bits)
+
     @overrides(
         AbstractStaticSynapseDynamics.get_n_words_for_static_connections)
     def get_n_words_for_static_connections(self, n_connections: int) -> int:
@@ -135,15 +155,12 @@ class SynapseDynamicsStatic(
         neuron_id_mask = (1 << n_neuron_id_bits) - 1
         n_synapse_type_bits = get_n_bits(n_synapse_types)
 
-        # Pre-scale the weights here to match the ring buffer format to make
-        # addition to the ring buffer easy
-        scaled_weights = (
-            numpy.abs(connections["weight"]) *
-            numpy.array(ring_buffer_weight_scales)[
-                connections["synapse_type"]])
+        weights = encode_weights(
+            connections["weight"], connections["synapse_type"],
+            ring_buffer_weight_scales, self.__weight_fractional_bits)
 
         fixed_fixed = (
-            ((numpy.rint(scaled_weights).astype(uint32) & 0xFFFF) << 16) |
+            (weights.astype(uint32) << WEIGHT_FORMAT_SHIFT) |
             (connections["delay"].astype(uint32) <<
              (n_neuron_id_bits + n_synapse_type_bits)) |
             (connections["synapse_type"].astype(uint32) << n_neuron_id_bits) |
@@ -153,6 +170,7 @@ class SynapseDynamicsStatic(
             fixed_fixed.view(uint8).reshape((-1, BYTES_PER_WORD)),
             max_n_synapses)
         ff_size = self.get_n_items(fixed_fixed_rows, BYTES_PER_WORD)
+        ff_size |= self.__weight_fractional_bits << WEIGHT_FORMAT_SHIFT
         if self.__pad_to_length is not None:
             # Pad the data
             fixed_fixed_rows = self._pad_row(fixed_fixed_rows, BYTES_PER_WORD)
@@ -172,13 +190,11 @@ class SynapseDynamicsStatic(
 
     @overrides(AbstractStaticSynapseDynamics.get_n_static_words_per_row)
     def get_n_static_words_per_row(self, ff_size: NDArray) -> NDArray:
-        # The sizes are in words, so just return them
-        return ff_size
+        return ff_size & WEIGHT_MASK
 
     @overrides(AbstractStaticSynapseDynamics.get_n_synapses_in_rows)
     def get_n_synapses_in_rows(self, ff_size: NDArray) -> NDArray:
-        # Each word is a synapse and sizes are in words, so just return them
-        return ff_size
+        return self.get_n_static_words_per_row(ff_size)
 
     @overrides(AbstractStaticSynapseDynamics.read_static_synaptic_data)
     def read_static_synaptic_data(
@@ -190,17 +206,19 @@ class SynapseDynamicsStatic(
         neuron_id_mask = (1 << n_neuron_id_bits) - 1
 
         data = numpy.concatenate(ff_data)
+        sizes = self.get_n_static_words_per_row(ff_size).ravel()
+        fractional_bits = numpy.repeat(
+            (ff_size >> WEIGHT_FORMAT_SHIFT).ravel(), sizes)
         connections = numpy.zeros(data.size, dtype=NUMPY_CONNECTORS_DTYPE)
-        connections["source"] = numpy.concatenate(
-            [numpy.repeat(i, ff_size[i]) for i in range(len(ff_size))])
+        connections["source"] = numpy.repeat(numpy.arange(len(sizes)), sizes)
         connections["target"] = data & neuron_id_mask
-        connections["weight"] = (data >> 16) & 0xFFFF
-        connections["delay"] = (data & 0xFFFF) >> (
+        connections["weight"] = data >> WEIGHT_FORMAT_SHIFT
+        connections["delay"] = (data & WEIGHT_MASK) >> (
             n_neuron_id_bits + n_synapse_type_bits)
         synapse_type = (data >> n_neuron_id_bits) & (
             (1 << n_synapse_type_bits) - 1)
-        connections["weight"] /= numpy.array(ring_buffer_weight_scales)[
-            synapse_type]
+        connections["weight"] /= storage_scales(
+            ring_buffer_weight_scales, synapse_type, fractional_bits)
         return connections
 
     @overrides(AbstractStaticSynapseDynamics.get_parameter_names)
@@ -234,7 +252,10 @@ class SynapseDynamicsStatic(
             max_row_info.undelayed_max_words, max_row_info.delayed_max_words,
             synapse_info.synapse_type, n_synapse_type_bits,
             n_synapse_index_bits, app_edge.n_delay_stages + 1,
-            max_delay, max_delay_bits, app_edge.pre_vertex.n_atoms,
+            max_delay,
+            max_delay_bits |
+            (self.__weight_fractional_bits << WEIGHT_FORMAT_SHIFT),
+            app_edge.pre_vertex.n_atoms,
             max_pre_atoms_per_core],
             dtype=uint32)
 
@@ -253,6 +274,11 @@ class SynapseDynamicsStatic(
     @overrides(AbstractStaticSynapseDynamics.pad_to_length)
     def pad_to_length(self) -> int | None:
         return self.__pad_to_length
+
+    @property
+    def weight_fractional_bits(self) -> int:
+        """The additional precision in the stored weight."""
+        return self.__weight_fractional_bits
 
     @property
     @overrides(AbstractStaticSynapseDynamics.is_combined_core_capable)

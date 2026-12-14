@@ -208,6 +208,7 @@ static inline bool process_fixed_synapses(
         uint32_t colour_delay) {
     uint32_t *synaptic_words = synapse_row_fixed_weight_controls(fixed_region);
     uint32_t fixed_synapse = synapse_row_num_fixed_synapses(fixed_region);
+    uint32_t fractional_bits = fixed_region->num_fixed >> WEIGHT_FORMAT_SHIFT;
 
     num_fixed_pre_synaptic_events += fixed_synapse;
 
@@ -234,7 +235,8 @@ static inline bool process_fixed_synapses(
         // The addition of the masked time to the delay even with the mask might
         // overflow into the weight at worst but can't affect the lower bits.
         uint32_t ring_buffer_index = (synaptic_word + masked_time) & ring_buffer_mask;
-        uint32_t weight = synapse_row_sparse_weight(synaptic_word);
+        uint32_t weight = synaptic_weight16_for_ring(
+                synapse_row_sparse_weight(synaptic_word), fractional_bits);
 
         // Add weight to current ring buffer value
         uint32_t accumulation = ring_buffers[ring_buffer_index] + weight;

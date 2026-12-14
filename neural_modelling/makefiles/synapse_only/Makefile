@@ -14,6 +14,7 @@
 
 MODELS = synapses\
          synapses_stdp_mad_pair_additive\
+         synapses_stdp_mad_pair_additive_s1615_weights \
          synapses_stdp_mad_pair_multiplicative\
          synapses_stdp_mad_nearest_pair_additive\
          synapses_stdp_mad_nearest_pair_multiplicative\

@@ -230,8 +230,9 @@ class SynapseDynamicsNeuromodulation(
             connection_row_indices: NDArray[integer], n_rows: int,
             n_synapse_types: int,
             max_n_synapses: int, max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales) -> tuple[
-                NDArray[uint32], NDArray[uint32], NDArray[uint32],
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0) -> tuple[
+                list[NDArray[uint32]], list[NDArray[uint32]], NDArray[uint32],
                 NDArray[uint32]]:
         weights = numpy.rint(
             numpy.abs(connections["weight"]) * STDP_FIXED_POINT_ONE)
@@ -247,15 +248,14 @@ class SynapseDynamicsNeuromodulation(
         is_reward = 0
         synapse_type = 0
         if len(connections) > 0:
-            synapse_type = connections[0]["synapse_type"]
+            synapse_type = int(connections[0]["synapse_type"])
             is_reward = synapse_type == NEUROMODULATION_TARGETS["reward"]
         flags = 0x80000000 | (int(is_reward) << 30) | synapse_type
 
         fp_size = self.get_n_items(fixed_plastic_rows, BYTES_PER_WORD)
-        fp_data = numpy.vstack([
-            fixed_row.view(uint32) for fixed_row in fixed_plastic_rows])
-        pp_data = numpy.full((n_rows, 1), flags, dtype=uint32)
-        pp_size = numpy.ones(n_rows, dtype=uint32)
+        fp_data = [fixed_row.view(uint32) for fixed_row in fixed_plastic_rows]
+        pp_data = [numpy.array([flags], dtype=uint32)] * n_rows
+        pp_size = numpy.ones((n_rows, 1), dtype=uint32)
 
         return fp_data, pp_data, fp_size, pp_size
 
@@ -287,7 +287,8 @@ class SynapseDynamicsNeuromodulation(
             pp_size: NDArray[uint32], pp_data: list[NDArray[uint32]],
             fp_size: NDArray[uint32], fp_data: list[NDArray[uint32]],
             max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales) -> ConnectionsArray:
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0) -> ConnectionsArray:
         data = numpy.concatenate(fp_data)
         connections = numpy.zeros(data.size, dtype=NUMPY_CONNECTORS_DTYPE)
         connections["source"] = numpy.concatenate(

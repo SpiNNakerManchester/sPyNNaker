@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from operator import index
 from typing import TYPE_CHECKING
 
 import numpy
@@ -24,7 +25,7 @@ from pyNN.standardmodels.synapses import StaticSynapse
 
 from spinn_utilities.overrides import overrides
 
-from spinn_front_end_common.interface.ds import DataSpecificationBase
+from spinn_front_end_common.interface.ds import DataSpecificationBase, DataType
 from spinn_front_end_common.utilities.constants import (
     BYTES_PER_SHORT,
     BYTES_PER_WORD,
@@ -57,6 +58,11 @@ from .abstract_synapse_dynamics_structural import (
 from .synapse_dynamics_neuromodulation import SynapseDynamicsNeuromodulation
 from .synapse_dynamics_weight_changable import SynapseDynamicsWeightChangable
 from .synapse_dynamics_weight_changer import SynapseDynamicsWeightChanger
+from .synaptic_weight_format import (
+    S1615_SCALE, WEIGHT_FORMAT_S1615, WEIGHT_FORMAT_SHIFT, WEIGHT_MASK,
+    encode_s1615_weights, encode_weights, storage_scales,
+    validate_weight_fractional_bits, validate_weight_range,
+)
 
 if TYPE_CHECKING:
     from spynnaker.pyNN.models.neural_projections import (
@@ -105,6 +111,8 @@ class SynapseDynamicsSTDP(
         "__timing_dependence",
         # weight dependence to use for the STDP rule
         "__weight_dependence",
+        "__weight_fractional_bits",
+        "__weight_storage_bits",
     )
 
     def __init__(
@@ -114,7 +122,8 @@ class SynapseDynamicsSTDP(
             dendritic_delay_fraction: float = 1.0,
             weight: _In_Types = StaticSynapse.default_parameters['weight'],
             delay: _In_Types = None, pad_to_length: int | None = None,
-            backprop_delay: bool = True):
+            backprop_delay: bool = True, weight_fractional_bits: int = 0,
+            weight_storage_bits: int = 16):
         """
         :param timing_dependence:
         :param weight_dependence:
@@ -124,6 +133,17 @@ class SynapseDynamicsSTDP(
         :param delay: Use ``None`` to get the simulator default minimum delay.
         :param pad_to_length:
         :param backprop_delay:
+        :param weight_fractional_bits:
+            Extra fractional bits in the stored 16-bit weight relative to the
+            ring buffer (0 to 15). Must be the same for all STDP onto a
+            population. Limited by the range of weights and by the precision
+            of S1615 plasticity arithmetic. Requires nonnegative weight
+            limits and is unsupported with structural plasticity.
+        :param weight_storage_bits:
+            Use 16 for compact weights (the default) or 32 to store the
+            full S1615 weight used by STDP. The ring buffer stays 16-bit.
+            The 32-bit format supports pair-based additive STDP with
+            nonnegative weight limits and sets the precision automatically.
         """
         if timing_dependence is None or weight_dependence is None:
             raise NotImplementedError(
@@ -132,23 +152,45 @@ class SynapseDynamicsSTDP(
         if voltage_dependence is not None:
             raise NotImplementedError(
                 "Voltage dependence has not been implemented")
+        if float(dendritic_delay_fraction) != 1.0:
+            raise NotImplementedError("All delays must be dendritic!")
+
+        fractional_bits = validate_weight_fractional_bits(
+            weight_fractional_bits)
+        storage_bits = index(weight_storage_bits)
+        if storage_bits not in (16, 32):
+            raise ValueError("weight_storage_bits must be 16 or 32")
+        if storage_bits == 32 and fractional_bits:
+            raise ValueError(
+                "weight_fractional_bits only applies to 16-bit storage")
+
+        if storage_bits == 32 and (
+                timing_dependence.vertex_executable_suffix != "pair" or
+                weight_dependence.vertex_executable_suffix != "additive"):
+            raise SynapticConfigurationException(
+                "32-bit weights require pair-based additive STDP")
+
         super().__init__(delay=delay, weight=weight)
         self.__timing_dependence = timing_dependence
         self.__weight_dependence = weight_dependence
-        # move data from timing to weight dependence; that's where we need it
+        self.__dendritic_delay_fraction = 1.0
+        self.__pad_to_length = pad_to_length
+        self.__backprop_delay = backprop_delay
+        self.__weight_fractional_bits = fractional_bits
+        self.__weight_storage_bits = storage_bits
+        self.__neuromodulation: SynapseDynamicsNeuromodulation | None = None
+
+        # Some weight rules use the timing rule's learning rates.
         if isinstance(weight_dependence, AbstractHasAPlusAMinus):
             weight_dependence.set_a_plus_a_minus(
                 timing_dependence.A_plus, timing_dependence.A_minus)
-        self.__dendritic_delay_fraction = float(dendritic_delay_fraction)
-        self.__pad_to_length = pad_to_length
-        self.__backprop_delay = backprop_delay
-        self.__neuromodulation: SynapseDynamicsNeuromodulation | None = None
-
-        if self.__dendritic_delay_fraction != 1.0:
-            raise NotImplementedError("All delays must be dendritic!")
 
     def _merge_neuromodulation(
             self, neuromodulation: SynapseDynamicsNeuromodulation) -> None:
+        if self.has_extra_weight_precision:
+            raise SynapticConfigurationException(
+                "Extra STDP weight precision is not supported with "
+                "neuromodulation")
         if self.__neuromodulation is None:
             self.__neuromodulation = neuromodulation
         elif not self.__neuromodulation.is_neuromodulation_same_as(
@@ -194,6 +236,10 @@ class SynapseDynamicsSTDP(
             SynapseDynamicsStructuralSTDP,
         )
         if isinstance(synapse_dynamics, AbstractSynapseDynamicsStructural):
+            if self.has_extra_weight_precision:
+                raise SynapticConfigurationException(
+                    "Extra STDP weight precision is not supported with"
+                    " structural plasticity")
             return SynapseDynamicsStructuralSTDP(
                 synapse_dynamics.partner_selection, synapse_dynamics.formation,
                 synapse_dynamics.elimination,
@@ -263,6 +309,27 @@ class SynapseDynamicsSTDP(
         self.__backprop_delay = bool(backprop_delay)
 
     @property
+    def weight_fractional_bits(self) -> int:
+        """The additional precision in the stored weight."""
+        return self.__weight_fractional_bits
+
+    @property
+    def weight_storage_bits(self) -> int:
+        """The number of bits used to store each weight in the synaptic row."""
+        return self.__weight_storage_bits
+
+    @property
+    def has_extra_weight_precision(self) -> bool:
+        """Whether the synaptic weight format differs from the ring buffer."""
+        return self.__weight_storage_bits == 32 or bool(
+            self.__weight_fractional_bits)
+
+    @property
+    def __weight_format(self) -> int:
+        return (WEIGHT_FORMAT_S1615 if self.__weight_storage_bits == 32
+                else self.__weight_fractional_bits)
+
+    @property
     def neuromodulation(self) -> SynapseDynamicsNeuromodulation | None:
         """
         Synapses that target a neuromodulation receptor.
@@ -278,6 +345,10 @@ class SynapseDynamicsSTDP(
                 synapse_dynamics.timing_dependence) and
             self.__weight_dependence.is_same_as(
                 synapse_dynamics.weight_dependence) and
+            (self.__weight_storage_bits ==
+             synapse_dynamics.weight_storage_bits) and
+            (self.__weight_fractional_bits ==
+             synapse_dynamics.weight_fractional_bits) and
             (self.__dendritic_delay_fraction ==
              synapse_dynamics.dendritic_delay_fraction))
 
@@ -297,6 +368,8 @@ class SynapseDynamicsSTDP(
         else:
             name = "_stdp_mad_"
         name += timing_suffix + "_" + weight_suffix
+        if self.__weight_storage_bits == 32:
+            name += "_s1615_weights"
         return name
 
     def get_parameters_sdram_usage_in_bytes(
@@ -326,8 +399,8 @@ class SynapseDynamicsSTDP(
         # Switch focus to the region:
         spec.switch_write_focus(region)
 
-        # Whether to use back-prop delay
-        spec.write_value(int(self.__backprop_delay))
+        weight_format = self.__weight_format << WEIGHT_FORMAT_SHIFT
+        spec.write_value(weight_format | int(self.__backprop_delay))
 
         # Write timing dependence parameters to region
         self.__timing_dependence.write_parameters(
@@ -352,9 +425,23 @@ class SynapseDynamicsSTDP(
         # the number of bytes as a number of words
         return math.ceil(float(n_bytes) / BYTES_PER_WORD) * BYTES_PER_WORD
 
+    def __plastic_weight_layout(self) -> tuple[int, int]:
+        """Get the connection stride and weight offset, in halfwords."""
+        structure = self.__timing_dependence.synaptic_structure
+        stride = structure.get_n_half_words_per_connection()
+        offset = structure.get_weight_half_word()
+        weight_halfwords = self.__weight_storage_bits // 16
+        if weight_halfwords == 2:
+            # Widen the weight and account for C struct alignment. The
+            # timing rules place either no state or one halfword after it.
+            stride = (stride + 2) & ~1
+        if self.__neuromodulation:
+            # Rewarded synapses store the actual weight before eligibility.
+            return stride + weight_halfwords, 0
+        return stride, offset
+
     def __get_n_connections(
             self, n_connections: int, check_length_padded: bool = True) -> int:
-        synapse_structure = self.__timing_dependence.synaptic_structure
         if self.__pad_to_length is not None and check_length_padded:
             n_connections = max(n_connections, self.__pad_to_length)
         if n_connections == 0:
@@ -363,13 +450,9 @@ class SynapseDynamicsSTDP(
         fp_size_words = (
             n_connections // 2 if n_connections % 2 == 0
             else (n_connections + 1) // 2)
-        pp_size_bytes = (
-            self._n_header_bytes +
-            (synapse_structure.get_n_half_words_per_connection() *
-             BYTES_PER_SHORT * n_connections))
-        # Neuromodulation synapses have the actual weight separately
-        if self.__neuromodulation:
-            pp_size_bytes += BYTES_PER_SHORT * n_connections
+        stride, _ = self.__plastic_weight_layout()
+        pp_size_bytes = (self._n_header_bytes +
+                         stride * BYTES_PER_SHORT * n_connections)
         pp_size_words = math.ceil(float(pp_size_bytes) / BYTES_PER_WORD)
 
         return fp_size_words + pp_size_words
@@ -388,19 +471,13 @@ class SynapseDynamicsSTDP(
             connection_row_indices: NDArray[integer], n_rows: int,
             n_synapse_types: int,
             max_n_synapses: int, max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales) -> tuple[
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0) -> tuple[
                 list[NDArray[uint32]], list[NDArray[uint32]],
                 NDArray[uint32], NDArray[uint32]]:
         n_synapse_type_bits = get_n_bits(n_synapse_types)
         n_neuron_id_bits = get_n_bits(max_atoms_per_core)
         neuron_id_mask = (1 << n_neuron_id_bits) - 1
-
-        # Pre-scale the weights here to match the ring buffer format to make
-        # addition to the ring buffer easy
-        scaled_weights = (
-            numpy.abs(connections["weight"]) *
-            numpy.array(ring_buffer_weight_scales)[
-                connections["synapse_type"]])
 
         # Get the fixed data
         fixed_plastic = (
@@ -422,17 +499,18 @@ class SynapseDynamicsSTDP(
 
         # Get the plastic data by inserting the weight into the half-word
         # specified by the synapse structure
-        synapse_structure = self.__timing_dependence.synaptic_structure
-        n_half_words = synapse_structure.get_n_half_words_per_connection()
-        half_word = synapse_structure.get_weight_half_word()
-        # If neuromodulation, the real weight comes first
-        if self.__neuromodulation:
-            n_half_words += 1
-            half_word = 0
+        n_half_words, half_word = self.__plastic_weight_layout()
         plastic_plastic = numpy.zeros(
-            len(connections) * n_half_words, dtype=uint16)
-        plastic_plastic[half_word::n_half_words] = \
-            numpy.rint(scaled_weights).astype(uint16)
+            (len(connections), n_half_words), dtype=uint16)
+        if self.__weight_storage_bits == 32:
+            weights32 = encode_s1615_weights(
+                connections["weight"], global_weight_scale)
+            plastic_plastic[:, half_word] = weights32 & WEIGHT_MASK
+            plastic_plastic[:, half_word + 1] = weights32 >> 16
+        else:
+            plastic_plastic[:, half_word] = encode_weights(
+                connections["weight"], connections["synapse_type"],
+                ring_buffer_weight_scales, self.__weight_fractional_bits)
 
         # Convert the plastic data into groups of bytes per connection and
         # then into rows
@@ -497,7 +575,8 @@ class SynapseDynamicsSTDP(
             self, n_synapse_types: int, pp_size: NDArray[uint32],
             pp_data: list[NDArray[uint32]], fp_size: NDArray[uint32],
             fp_data: list[NDArray[uint32]], max_atoms_per_core: int,
-            ring_buffer_weight_scales: WeightScales) -> ConnectionsArray:
+            ring_buffer_weight_scales: WeightScales,
+            global_weight_scale: float = 1.0) -> ConnectionsArray:
         n_rows = len(fp_size)
 
         n_synapse_type_bits = get_n_bits(n_synapse_types)
@@ -509,15 +588,12 @@ class SynapseDynamicsSTDP(
             for i in range(n_rows)])
         pp_without_headers = [
             row.view(dtype=uint8)[self._n_header_bytes:] for row in pp_data]
-        synapse_structure = self.__timing_dependence.synaptic_structure
-        n_half_words = synapse_structure.get_n_half_words_per_connection()
-        half_word = synapse_structure.get_weight_half_word()
-        if self.__neuromodulation:
-            n_half_words += 1
-            half_word = 0
-        pp_half_words = numpy.concatenate([
-            pp[:size * n_half_words * BYTES_PER_SHORT].view(uint16)[
-                half_word::n_half_words]
+        n_half_words, half_word = self.__plastic_weight_layout()
+        n_weight_half_words = self.__weight_storage_bits // 16
+        weight_slice = slice(half_word, half_word + n_weight_half_words)
+        weight_words = numpy.concatenate([
+            pp[:size * n_half_words * BYTES_PER_SHORT].view(uint16).reshape(
+                (-1, n_half_words))[:, weight_slice]
             for pp, size in zip(pp_without_headers, fp_size)])
 
         connections = numpy.zeros(
@@ -525,13 +601,19 @@ class SynapseDynamicsSTDP(
         connections["source"] = numpy.concatenate(
             [numpy.repeat(i, fp_size[i]) for i in range(len(fp_size))])
         connections["target"] = data_fixed & neuron_id_mask
-        connections["weight"] = pp_half_words
         connections["delay"] = data_fixed >> (
             n_neuron_id_bits + n_synapse_type_bits)
         synapse_type = (data_fixed >> n_neuron_id_bits) & (
             (1 << n_synapse_type_bits) - 1)
-        connections["weight"] /= numpy.array(ring_buffer_weight_scales)[
-            synapse_type]
+        if self.__weight_storage_bits == 32:
+            raw = (weight_words[:, 0].astype(uint32) |
+                   (weight_words[:, 1].astype(uint32) << 16))
+            connections["weight"] = raw.view(numpy.int32) / (
+                S1615_SCALE * global_weight_scale)
+        else:
+            connections["weight"] = weight_words[:, 0] / storage_scales(
+                ring_buffer_weight_scales, synapse_type,
+                self.__weight_fractional_bits)
         return connections
 
     @overrides(AbstractPlasticSynapseDynamics.get_weight_mean)
@@ -557,6 +639,39 @@ class SynapseDynamicsSTDP(
         # the weight dependence
         return max(w_max, self.__weight_dependence.weight_maximum)
 
+    @overrides(AbstractPlasticSynapseDynamics.validate_weight_storage)
+    def validate_weight_storage(
+            self, synapse_info: SynapseInformation, ring_buffer_scale: float,
+            global_weight_scale: float) -> None:
+        fractional_bits = self.__weight_fractional_bits
+        if not self.has_extra_weight_precision:
+            return
+        if getattr(self.__weight_dependence, "w_min", 0.0) < 0:
+            raise SynapticConfigurationException(
+                "Extra STDP weight precision requires nonnegative weight "
+                "limits")
+        if self.__weight_storage_bits == 32:
+            initial = abs(super().get_weight_maximum(
+                synapse_info.connector, synapse_info))
+            maximum = max(initial, self.__weight_dependence.weight_maximum)
+            if (not 0 <= initial <= float(DataType.S1615.max) or
+                    not 0 <= maximum * global_weight_scale <=
+                    float(DataType.S1615.max)):
+                raise SynapticConfigurationException(
+                    "The initial weight or STDP weight limit exceeds "
+                    "the available S1615 range for this neuron model")
+            return
+        if math.ldexp(ring_buffer_scale, fractional_bits - 15) > (
+                global_weight_scale):
+            raise SynapticConfigurationException(
+                f"weight_fractional_bits={fractional_bits} is finer than "
+                "S1615 STDP arithmetic for this receptor. Choose fewer bits "
+                "or increase max_expected_summed_weight on the receiving "
+                "population.")
+
+        maximum = self.get_weight_maximum(synapse_info.connector, synapse_info)
+        validate_weight_range(maximum, ring_buffer_scale, fractional_bits)
+
     @overrides(AbstractPlasticSynapseDynamics.get_parameter_names)
     def get_parameter_names(self) -> Iterable[str]:
         yield 'weight'
@@ -571,12 +686,8 @@ class SynapseDynamicsSTDP(
         n_words_space = n_words - n_header_words
 
         # Get plastic plastic size per connection
-        synapse_structure = self.__timing_dependence.synaptic_structure
-        bytes_per_pp = (
-            synapse_structure.get_n_half_words_per_connection() *
-            BYTES_PER_SHORT)
-        if self.__neuromodulation:
-            bytes_per_pp += BYTES_PER_SHORT
+        stride, _ = self.__plastic_weight_layout()
+        bytes_per_pp = stride * BYTES_PER_SHORT
 
         # The fixed plastic size per connection is 2 bytes
         bytes_per_fp = BYTES_PER_SHORT
@@ -612,15 +723,10 @@ class SynapseDynamicsSTDP(
         n_synapse_index_bits = get_n_bits(max_post_atoms_per_core)
         max_delay = app_edge.post_vertex.splitter.max_support_delay()
         max_delay_bits = get_n_bits(max_delay)
-        synapse_struct = self.__timing_dependence.synaptic_structure
-        n_half_words = synapse_struct.get_n_half_words_per_connection()
-        half_word = synapse_struct.get_weight_half_word()
-        if self.__neuromodulation:
-            n_half_words += 1
-            half_word = 0
+        n_half_words, half_word = self.__plastic_weight_layout()
         write_row_number_to_header = 0
         row_offset = 0
-        return numpy.array([
+        params = [
             synaptic_matrix_offset, delayed_matrix_offset,
             max_row_info.undelayed_max_n_synapses,
             max_row_info.delayed_max_n_synapses,
@@ -629,13 +735,19 @@ class SynapseDynamicsSTDP(
             n_synapse_index_bits, app_edge.n_delay_stages + 1,
             max_delay, max_delay_bits, app_edge.pre_vertex.n_atoms,
             max_pre_atoms_per_core, self._n_header_bytes // BYTES_PER_SHORT,
-            n_half_words, half_word, write_row_number_to_header, row_offset],
-            dtype=uint32)
+            n_half_words,
+            half_word | (self.__weight_format << WEIGHT_FORMAT_SHIFT),
+            write_row_number_to_header, row_offset]
+        if self.__weight_storage_bits == 32:
+            scale = DataType.U3232.encode_as_int(vertex.weight_scale)
+            params.extend((scale & 0xFFFFFFFF, scale >> 32))
+        return numpy.array(params, dtype=uint32)
 
     @property
     @overrides(AbstractGenerateOnMachine.gen_matrix_params_size_in_bytes)
     def gen_matrix_params_size_in_bytes(self) -> int:
-        return 19 * BYTES_PER_WORD
+        n_words = 21 if self.__weight_storage_bits == 32 else 19
+        return n_words * BYTES_PER_WORD
 
     @property
     @overrides(AbstractPlasticSynapseDynamics.changes_during_run)

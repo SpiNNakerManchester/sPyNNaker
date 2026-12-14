@@ -184,6 +184,10 @@ class SynapseDynamicsStructuralStatic(SynapseDynamicsStatic, _Common):
 
         # If the dynamics is STDP but not Structural (as here), merge
         if isinstance(synapse_dynamics, SynapseDynamicsSTDP):
+            if synapse_dynamics.has_extra_weight_precision:
+                raise SynapticConfigurationException(
+                    "Extra STDP weight precision is not supported with"
+                    " structural plasticity")
             return SynapseDynamicsStructuralSTDP(
                 self.partner_selection, self.formation,
                 self.elimination,

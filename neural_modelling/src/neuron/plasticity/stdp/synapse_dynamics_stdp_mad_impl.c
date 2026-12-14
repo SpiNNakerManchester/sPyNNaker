@@ -150,7 +150,8 @@ void synapse_dynamics_print_plastic_synapses(
                 *plastic_words++, synapse_type);
         final_state_t final_state = synapse_structure_get_final_state(
                 update_state);
-        weight_t weight = synapse_structure_get_final_weight(final_state);
+        weight_t weight = stdp_weight_to_ring(
+                synapse_structure_get_final_weight(final_state), synapse_type);
 
         log_debug("%08x [%3d: (w: %5u (=", control_word, i, weight);
         synapses_print_weight(
@@ -215,7 +216,8 @@ static inline plastic_synapse_t process_plastic_synapse(
 
     // Add weight to ring-buffer entry, but only if not too late
     if (s.delay_axonal + s.delay_dendritic > colour_delay) {
-        int32_t weight = synapse_structure_get_final_weight(final_state);
+        weight_t weight = stdp_weight_to_ring(
+                synapse_structure_get_final_weight(final_state), s.type);
         synapse_dynamics_stdp_update_ring_buffers(ring_buffers, s, weight);
     } else {
         skipped_synapses++;

@@ -25,6 +25,7 @@
 #include <debug.h>
 #include <delay_extension/delay_extension.h>
 #include "matrix_generator_common.h"
+#include <common/synaptic_weight_format.h>
 #include <synapse_expander/generator_types.h>
 #include <utils.h>
 
@@ -91,6 +92,11 @@ typedef struct matrix_generator_stdp {
     //! The offset of the row index to use
     uint32_t row_offset;
 } matrix_generator_stdp_data_t;
+
+typedef struct {
+    matrix_generator_stdp_data_t params;
+    uint64_t neuron_scale;
+} matrix_generator_stdp_t;
 
 /**
  * \brief Get the maximum number of plastic half-words in a row
@@ -206,13 +212,21 @@ static uint16_t build_fixed_plastic_half_word(
  */
 void *matrix_generator_stdp_initialize(void **region, void *synaptic_matrix) {
     // Allocate memory for the parameters
-    matrix_generator_stdp_data_t *obj =
-            spin1_malloc(sizeof(matrix_generator_stdp_data_t));
+    matrix_generator_stdp_t *generator = spin1_malloc(sizeof(*generator));
+    if (generator == NULL) {
+        return NULL;
+    }
+    matrix_generator_stdp_data_t *obj = &generator->params;
 
     // Copy the parameters in
     matrix_generator_stdp_data_t *params_sdram = *region;
     *obj = *params_sdram;
-    *region = &params_sdram[1];
+    uint32_t *next = (uint32_t *) &params_sdram[1];
+    if ((obj->weight_half_word >> WEIGHT_FORMAT_SHIFT) == WEIGHT_FORMAT_S1615) {
+        generator->neuron_scale = next[0] | ((uint64_t) next[1] << 32);
+        next += 2;
+    }
+    *region = next;
 
     // Offsets are in words
     uint32_t *syn_mat = synaptic_matrix;
@@ -239,7 +253,7 @@ void *matrix_generator_stdp_initialize(void **region, void *synaptic_matrix) {
         obj->delayed_synaptic_matrix = NULL;
     }
 
-    return obj;
+    return generator;
 }
 
 /**
@@ -263,7 +277,8 @@ void matrix_generator_stdp_free(void *generator) {
 static bool matrix_generator_stdp_write_synapse(void *generator,
         uint32_t pre_index, uint16_t post_index, accum weight, uint16_t delay,
 		unsigned long accum weight_scale) {
-    matrix_generator_stdp_data_t *data = generator;
+    matrix_generator_stdp_t *state = generator;
+    const matrix_generator_stdp_data_t *data = &state->params;
     struct delay_value delay_and_stage = get_delay(delay, data->max_stage,
             data->max_delay_per_stage);
     row_plastic_t *plastic_row;
@@ -298,14 +313,24 @@ static bool matrix_generator_stdp_write_synapse(void *generator,
         }
     }
 
-    uint16_t scaled_weight = rescale_weight(weight, weight_scale);
-
     fixed_row->fixed_plastic_size = pos + 1;
     fixed_row->fixed_plastic_data[pos] = build_fixed_plastic_half_word(
             delay_and_stage.delay, data->synapse_type, post_index,
             data->synapse_type_bits, data->synapse_index_bits, data->delay_bits);
     uint32_t plastic_pos = data->n_half_words_per_pp_row_header
-            + (data->n_half_words_per_pp_synapse * pos) + data->weight_half_word;
-    plastic_row->plastic_plastic_data[plastic_pos] = scaled_weight;
+            + (data->n_half_words_per_pp_synapse * pos)
+            + (data->weight_half_word & WEIGHT_PAYLOAD_MASK);
+    uint32_t format = data->weight_half_word >> WEIGHT_FORMAT_SHIFT;
+    if (format == WEIGHT_FORMAT_S1615) {
+        uint32_t scaled = synaptic_weight_encode(
+                bitsk(weight), state->neuron_scale, 0, INT32_MAX);
+        plastic_row->plastic_plastic_data[plastic_pos] = (uint16_t) scaled;
+        plastic_row->plastic_plastic_data[plastic_pos + 1] = scaled >> 16;
+    } else {
+        plastic_row->plastic_plastic_data[plastic_pos] = format == 0 ?
+                rescale_weight(weight, weight_scale) :
+                synaptic_weight_encode(bitsk(weight), bitsulk(weight_scale),
+                        15 - format, UINT16_MAX);
+    }
     return true;
 }
